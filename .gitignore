@@ -1,0 +1,5 @@
+build/
+*.img
+mnt/
+__pycache__/
+.DS_Store
