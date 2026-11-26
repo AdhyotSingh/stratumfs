@@ -2,7 +2,10 @@
 
 `device/strand.{h,c}` emulates an append-only block device in a regular file
 (the *image*). StratumFS reaches storage only through this API. The device
-is deliberately small (under 500 lines of C) and has no dependencies beyond POSIX.
+is small (about 750 lines of C) and has no dependencies beyond POSIX.
+
+Failure handling, recovery policy and the measured costs are collected in
+[reliability.md](reliability.md). This document specifies the device.
 
 ## Contract
 
@@ -11,10 +14,12 @@ is deliberately small (under 500 lines of C) and has no dependencies beyond POSI
 | Append-only | `strand_append` is the only write. Bytes that belong to a block are never rewritten. |
 | Immutable blocks | A block's offset and contents never change once `strand_append` has returned. |
 | Block size | 1 to `STRAND_MAX_BLOCK_SIZE` (65,536) payload bytes. Other sizes fail with `EINVAL`. |
-| Device-chosen names | `strand_append` returns the block's offset. Callers never compute offsets; garbage left by failed appends makes them unpredictable anyway. |
+| Device-chosen names | `strand_append` returns the block's offset. Callers never compute offsets. |
 | Whole-block reads | `strand_read` returns a complete block or fails. There are no partial reads. |
 | Integrity | Every read verifies a header checksum and a payload checksum (`EBADMSG` on mismatch). |
-| Latest block | `strand_last` returns the newest valid block, found at open without walking history. |
+| Definite failures | A failed append created no block, unless the device is *poisoned* afterwards. When the host reports an error, the device decides by a byte-exact read-back (see below). |
+| Latest block | `strand_open` finds the newest valid block from the end of the image, without walking history. |
+| Corrupt tail | A completely written frame that fails verification at the tail makes `strand_open` fail (`ENOTRECOVERABLE`) instead of silently exposing an older block. |
 | Single writer | `strand_open` takes an exclusive `fcntl` lock; a second process gets `EBUSY`. |
 | Concurrency | None. The handle is not thread-safe; StratumFS runs FUSE single-threaded. |
 
@@ -25,7 +30,7 @@ StratumFS never calls it.
 ## On-disk format
 
 All integers are little-endian and encoded byte by byte, so images are
-portable across architectures.
+portable across architectures. (Milestone 2 did not change the format.)
 
 ```
 superblock (64 bytes at offset 0)
@@ -50,125 +55,173 @@ frame (starts at a multiple of 8, at offset >= 64)
   end-4 u32   trailer magic "SEND"
 ```
 
-The block's offset is the offset of its frame. A frame is a block only if
-every field verifies: both magics, both checksums, the length bounds, and a
-trailer size equal to the size implied by the header.
+A frame is a block only if every field verifies: both magics, both checksums,
+the length bounds, the sequence links, and a trailer size equal to the size
+implied by the header.
 
-Two design points matter for recovery:
+* **The trailer** lets the device find a frame by its *end*, so discovery of
+  the newest block does not depend on history length. It is also the
+  evidence that a frame was written *completely*: an append writes the
+  trailer last, so a torn append never contains its own trailer.
+* **Offset-bound header checksums** mean that a byte-exact copy of a frame
+  stored elsewhere (inside a file's data, say) does not verify at its new
+  offset.
+* **The per-image salt** keeps frames from one image from verifying in
+  another. CRC-32 detects accidental corruption. It is **not** authentication:
+  anyone who can write the image file can forge a valid frame (one test
+  demonstrates this).
 
-* **The trailer.** It lets the device find a frame by its *end*. That is what
-  makes discovery of the newest block independent of history length.
-* **Offset-bound header checksums.** A byte-exact copy of a valid frame stored
-  somewhere else, for example inside a file's data, does not verify at its new
-  offset. Without this, a torn append that happened to end right after such a
-  copy could make discovery return a stale block.
+## Opening an image: newest-block discovery
 
-The per-image salt keeps frames from one image from verifying in another, and
-makes accidental matches inside user data negligible. CRC-32 detects
-corruption. It is not a cryptographic authenticator; anyone who can write the
-image file can forge frames.
+`strand_open` validates the superblock, then scans backward from the
+8-aligned end of the file, one 8-byte position at a time. The scan reads
+windows that start at 4 KiB and double up to 256 KiB.
 
-## Discovering the newest block
+At each position it checks for a trailer. A position becomes a
+**complete-frame candidate** if the trailer's size points back to a header
+whose magic and length imply exactly that size. Candidate headers are read
+from the scan window. Each candidate is classified:
 
-`strand_open` validates the superblock, then examines the bytes just before
-end-of-file:
+| Class | Meaning | Action |
+|---|---|---|
+| valid | every field verifies | the newest block; stop |
+| corrupt payload | header checksum (salted, offset-bound) verifies, but the payload checksum or trailer does not | written in full by this device, damaged later: **corruption** |
+| corrupt header | header checksum fails | corruption **if** its link fields continue the newest valid block (prev = that block, or sequence = its successor), or if there is no valid block at all; otherwise ignored, since it may be a copy of an old frame inside a torn payload |
 
-1. Read the 8-byte trailer that ends at the (8-aligned) end of the file. If it
-   names a frame size, read and fully verify that frame.
-2. If verification fails, step back 8 bytes and repeat.
+Header-damaged candidates can only be judged once the newest valid block is
+known. When there are any, a second pass over the same trailing bytes judges
+them, computing header checksums only. Memory use is constant.
 
-When the image ends with a complete frame, which is the normal case after
-any successful append, this costs one trailer read and one frame read,
-whatever the number of blocks before it. Stepping back only happens over
-trailing bytes that are not a valid frame. Those bytes come from failed or
-interrupted appends after the last successful one, so the scan is bounded by
-the amount of such garbage. It is not bounded by history. The scan reads
-256 KiB windows, so garbage costs only a few large reads.
+Frames the device writes completely never overlap, because each append
+starts beyond every byte of earlier attempts. A header-valid candidate that
+overlaps one already examined is therefore classified as corrupt without
+reading its payload. This keeps full verification work below G + B bytes,
+even for an image crafted by someone who knows the salt.
 
-Discovery deliberately does not read the newest block's predecessor.
-Corruption of an older block must not make the newest one undiscoverable.
+The overlap rule cannot hide a valid newest frame silently. Only a
+header-valid candidate that *failed* verification can be overlapped (a valid
+one ends the scan), and that failure has already recorded corruption. So
+whenever the rule applies, the strict open refuses anyway. Under the override
+it can also discard an intact frame that a damaged or forged candidate
+overlaps.
+
+When a candidate's header lies below the current window, the window is
+re-read as a full 256 KiB window ending at the scan position, instead of
+issuing one small read per candidate.
+
+If corruption was found, `strand_open` fails with `ENOTRECOVERABLE`. With
+`STRAND_DISCARD_CORRUPT_TAIL` (`stratumfs --discard-corrupt-tail`) it instead
+opens at the newest valid block before the damage and reports the damaged
+frame's offset through `strand_discarded_tail()`. New appends go after the
+damage, so a later strict open succeeds.
+
+What this can and cannot distinguish is listed in
+[reliability.md](reliability.md#recovery-policy-for-damaged-images). Measured
+costs and complexity bounds are in
+[reliability.md](reliability.md#recovery-complexity).
 
 ## Failure model
 
 ### Process crashes
 
-Each append writes its whole frame with one `pwrite` loop at the current
-append position. If the process dies at any point (including SIGKILL in the
-middle of that write, which can leave a short write on Linux), the file holds
-either the complete frame or a prefix of it. A prefix lacks its trailer, or
-fails its checksums, so it is never reported as a block.
+Each append writes its whole frame with one `pwrite` loop at the append
+position. If the process dies at any point, including SIGKILL in the middle
+of that write (which can leave a short write on Linux), the file holds the
+complete frame or a prefix of it. A prefix has no trailer, so it is never a
+block and never a corruption candidate. **`strand_append` is atomic with
+respect to process crashes.** This does not rely on `write(2)` being
+atomic.
 
-**`strand_append` is atomic with respect to process crashes.** The device does
-not rely on `write(2)` being atomic. It relies on detecting incomplete frames.
+### Host write errors and ambiguous completion
+
+A failed `pwrite` does not prove that nothing changed: earlier iterations of
+the write loop, or the failing call itself, may have written part of the
+frame. So the device never infers the outcome from the error. It **reads the
+region back** and compares it **byte for byte** with the intended frame:
+header, sequence number, back-link, payload, padding and trailer.
+
+* **Exactly the intended frame:** the append took effect. It is reported as
+  successful (`reconciled` counter), so it is never retried and cannot be
+  duplicated.
+* **Incomplete** (end of file first), **or bytes that do not verify as a
+  frame:** the failure is **definite**; no block exists. The append position
+  skips the whole would-be frame, and the host errno is returned (`EIO` may
+  be retried; others are permanent).
+* **A valid frame that is not the intended one, or a failed read:** the
+  outcome cannot be established. The device becomes **poisoned**. It returns
+  `EIO` for this append and rejects every later append (`EROFS`) and sync
+  (`EIO`). Reads continue, and `strand_close` reports `EIO`. Reopening the
+  image establishes the truth from the media.
+
+**Assumptions:**
+
+* Only this process writes the image (the lock).
+* Each append targets a region beyond every byte written before.
+* Reads return the page-cache contents.
+
+Read-back therefore establishes **visibility** (what later reads and crash
+recovery see), not durability.
 
 ### Power loss and OS crashes
 
-Without `fsync`, the host may lose recently written pages, and may persist
-them out of order. **`strand_append` alone is not durable across power loss.**
-Each frame is still validated independently, so lost or zero-filled pages make
-the affected frames invalid rather than wrong. What reordering can break is
-the *file system's* invariant that a commit block is written after the blocks
-it references. `strand_sync()` (`fsync`) is the ordering and durability
-primitive:
+Without `fsync`, the host may lose recently written pages and may persist
+them out of order. **`strand_append` alone is not durable across power
+loss.** `strand_sync()` (`fsync`) is the ordering and durability primitive.
+StratumFS's `--sync` mode uses it as a barrier before every COMMIT and as a
+durability point after it (see [reliability.md](reliability.md#publication-durability-and-application-level-synchronization)).
+These guarantees are only as strong as `fsync` on the host. They are
+reasoned from the design and have not been tested by cutting power.
 
-* `stratumfs --sync` calls `strand_sync` before each COMMIT append, as a
-  barrier, and again after it, for durability. See `docs/design.md`.
-* Image creation fsyncs the superblock and the parent directory.
-* `strand_close` fsyncs.
+On macOS, `fsync` does not flush the drive cache. Linux is the supported
+target.
 
-These guarantees are only as strong as `fsync` on the host file system and
-hardware. They are reasoned from the design; they are not tested by
-power-cut experiments. On macOS, `fsync` does not flush the drive cache
-(`F_FULLFSYNC` would be needed). Linux is the supported target.
+Out-of-order persistence can also produce a frame whose trailer reached the
+disk while a middle page did not. Strict open then reports corruption
+(`ENOTRECOVERABLE`), and `--discard-corrupt-tail` is the recovery path. This
+is the availability cost of refusing silent rollback.
 
-### Write faults
+## Deterministic fault injection
 
-Real devices sometimes fail writes; the emulator injects such failures on
-demand:
-
-* With probability `fault_rate`, an append writes a random-length torn prefix
-  of its frame and then fails with `EIO`. The space is skipped and never
-  reused. The caller may retry; a retry appends a fresh frame after the garbage.
-* Errors from the host (`ENOSPC`, real `EIO`) are returned as-is. The append
-  position skips the whole would-be frame, because some prefix of it may have
-  been written.
-
-Faults are driven by a private splitmix64 PRNG, not `rand()`. The same seed and
-the same sequence of appends reproduce the same faults and the same offsets.
-
-### Crash injection
-
-For deterministic crash testing, the device can kill its own process with
-SIGKILL around the *N*-th append that would otherwise succeed:
-
-* `after` mode: kill once the frame is completely written. The block is present.
-* `torn` mode: kill after writing half the frame. The block is absent.
-
-Faulted attempts are not counted.
+Faults use a private splitmix64 PRNG, not `rand()`. The same configuration
+and the same sequence of appends reproduce the same faults, offsets and
+outcomes. Counters restart at open and at every `strand_set_faults`.
 
 | Environment variable | Meaning | Default |
 |---|---|---|
-| `STRAND_FAULT_RATE` | Probability in [0, 1] that an append fails | 0 |
+| `STRAND_FAULT_RATE` | Probability in [0, 1] that an append fails with EIO, leaving a torn prefix | 0 |
 | `STRAND_SEED` | PRNG seed (decimal or 0x hex) | 0 |
-| `STRAND_CRASH_AT` | Crash around the N-th successful append; 0 disables | 0 |
-| `STRAND_CRASH_MODE` | `after` or `torn` | `after` |
+| `STRAND_CRASH_AT` | SIGKILL around the N-th append that would otherwise succeed; 0 disables | 0 |
+| `STRAND_CRASH_MODE` | `after` (block present) or `torn` (half the frame written; block absent) | `after` |
+| `STRAND_FAIL_AT` | First append **attempt** (1-based) of a deterministic failpoint; 0 disables | 0 |
+| `STRAND_FAIL_COUNT` | Consecutive failing attempts; 0 means every attempt from `FAIL_AT` on | 0 |
+| `STRAND_FAIL_MODE` | `eio`: device-reported fault, torn prefix, definite, retryable. The rest simulate a host error and go through read-back: `enospc` (nothing written, permanent); `partial` (a prefix written: definite, retryable); `lie` (exactly the intended frame written: success); `foreign` (a different valid frame written: poisoned); `unverifiable` (the intended frame written, but the read-back fails: poisoned) | `eio` |
+| `STRAND_SYNC_FAIL_AT` | First `strand_sync` call that fails with EIO (without syncing) | 0 |
+| `STRAND_SYNC_FAIL_COUNT` | Consecutive failing syncs; 0 means all from `SYNC_FAIL_AT` | 0 |
 
-Malformed values make `strand_faults_from_env` fail with `EINVAL`. The
-`stratumfs` binary then refuses to start. Tests can also change faults on an
-open handle with `strand_set_faults`.
+Malformed or out-of-range values make `strand_faults_from_env` fail with
+`EINVAL`, and the `stratumfs` binary then refuses to start (exit status 2).
+In-process tests use `strand_set_faults` on an open handle.
 
-### Errors
+The host-error modes are simulations. They exercise the read-back and
+poisoning paths, which a real host error would take; no real I/O error was
+produced in testing.
+
+## Errors
 
 | Call | errno | Meaning |
 |---|---|---|
-| `strand_open` | `EINVAL` | Not a strand image (bad magic, version or layout) |
+| `strand_open` | `EINVAL` | Not a strand image (bad magic, version, layout or flags) |
 | | `EBADMSG` | Superblock checksum mismatch |
 | | `EBUSY` | Image is open in another process |
+| | `ENOTRECOVERABLE` | Corrupt complete frame after the newest valid block |
 | `strand_append` | `EINVAL` | Size out of range |
-| | `EIO` | Write fault; nothing stored; retry is allowed |
+| | `EIO` | Write fault: definite unless now poisoned; retry allowed |
+| | `EROFS` | Device poisoned |
+| | other | Host error, e.g. `ENOSPC` (permanent) |
 | `strand_read` | `EINVAL` | No block starts at that offset |
 | | `ERANGE` | Buffer smaller than the block; nothing copied |
 | | `EBADMSG` | A frame header is present but the frame fails verification |
+| `strand_sync` | `EIO` | fsync failed, injected failure, or poisoned |
 | `strand_last` | `ENOENT` | No blocks |
 | `strand_prev` | `ENOENT` | First block |
 
@@ -176,16 +229,29 @@ A file shorter than the superblock holds no blocks. If it is empty, or starts
 with a prefix of the magic (an interrupted creation), it is initialized.
 Anything else is rejected.
 
+## Instrumentation
+
+`strand_get_stats` returns counters that never influence behavior:
+
+* append attempts, successes, failures and reconciliations;
+* `pread` calls and bytes read;
+* syncs;
+* for discovery: reads, bytes read, candidates examined, candidates
+  verified in full, overlapping candidates, and the number of trailing bytes
+  after the newest valid frame.
+
+`bench/recovery_diag.c` uses them.
+
 ## Known limitations
 
-* **Silent rollback on corruption of the newest block.** If bit rot damages
-  the newest complete frame, discovery cannot tell it apart from a torn
-  append. It falls back to the previous valid block, so the file system
-  recovers an earlier committed state instead of refusing to mount.
-* **Cost of discovery on garbage.** An image whose trailing region is large
-  and invalid makes discovery cost proportional to that region. A file of
-  pure garbage after a valid superblock is scanned in full.
-* **No space reclamation.** Faulted and superseded space is never reclaimed;
-  compaction is out of scope.
-* **Advisory locking.** The single-writer lock is advisory. It protects
-  against a second `strand_open`, not against other programs writing the file.
+* Corruption that destroys the evidence of a complete frame at the tail
+  (its trailer, header magic or length field, or both link fields) is
+  indistinguishable from a torn append. Discovery then falls back to the
+  previous block, a silent rollback. Truncation of the image file is
+  likewise undetectable. See [reliability.md](reliability.md).
+* Discovery over trailing garbage costs time proportional to that garbage:
+  about 1.3 window passes, doubled when header-damaged candidates are
+  present. Exact bounds are in
+  [reliability.md](reliability.md#recovery-complexity).
+* Faulted and superseded space is never reclaimed.
+* The single-writer lock is advisory.

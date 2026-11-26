@@ -49,6 +49,24 @@ static uint64_t committed = NONE;
  * durable). Without it, commits survive process crashes, not power loss. */
 static int sync_commits;
 static int durability_error;
+/* Retry budget for one block append (attempts, including the first). Only a
+ * definite EIO is retried: the device guarantees that no block was created,
+ * so a retry cannot duplicate a block. See docs/reliability.md. */
+#define WRITE_ATTEMPTS 32
+static unsigned write_attempts = WRITE_ATTEMPTS;
+/* Degraded mode: set when the on-device state, or its durability, can no
+ * longer be known from inside this process (an append whose outcome is
+ * unknown, or a failed fsync). Mutations are refused with EROFS from then on,
+ * so no transaction is built on a root that may not match the media; reads
+ * continue from the last state this process knows to be published. A
+ * remount re-establishes the state from the media. */
+static int degraded;
+
+static void degrade(const char *why)
+{
+    if (!degraded) fprintf(stderr, "stratumfs: %s; refusing modifications until remount\n", why);
+    degraded = 1;
+}
 
 static void dispose(State *s)
 {
@@ -130,10 +148,17 @@ static int append_block(uint64_t type, uint64_t next, const void *payload, size_
     unsigned char buf[STRAND_MAX_BLOCK_SIZE];
     Header h = {MAGIC, type, committed, next, size};
     memcpy(buf, &h, sizeof h); if (size) memcpy(buf + sizeof h, payload, size);
-    ssize_t off;
-    do { off = strand_append(device, buf, sizeof h + size); } while (off < 0 && errno == EIO);
-    if (off < 0) return -errno;
-    *address = (uint64_t)off; return 0;
+    for (unsigned attempt = 1;; attempt++) {
+        ssize_t off = strand_append(device, buf, sizeof h + size);
+        if (off >= 0) { *address = (uint64_t)off; return 0; }
+        int e = errno;
+        if (strand_poisoned(device)) {
+            degrade("the device could not determine whether a write completed");
+            return -EIO;
+        }
+        /* EIO is definite and transient; everything else is permanent. */
+        if (e != EIO || attempt >= write_attempts) return -e;
+    }
 }
 static int read_block(uint64_t off, unsigned char *buf, Header *h)
 {
@@ -187,14 +212,27 @@ static int save(State *s)
         r = append_block(META, next, b.p + start, end - start, &next); end = start;
     }
     uint64_t root;
-    if (!r && sync_commits && strand_sync(device)) r = -EIO;
+    /* Ordering barrier: the COMMIT must not reach stable storage before the
+     * blocks it references. If it fails, nothing is published, but the
+     * durability of what was written since the last good sync is unknown. */
+    if (!r && sync_commits && strand_sync(device)) {
+        degrade("fsync before commit failed");
+        r = -EIO;
+    }
     if (!r) r = append_block(COMMIT, next, NULL, 0, &root);
     free(b.p);
     if (!r) {
+        /* PUBLICATION POINT: the COMMIT append returned success, so recovery
+         * (absent power loss) selects this snapshot. From here on the new
+         * state must be adopted; it is never rolled back. */
         committed = root;
-        /* The snapshot is published either way; report that durability of
-         * this operation is unknown. */
-        if (sync_commits && strand_sync(device)) durability_error = 1;
+        /* DURABILITY CONFIRMATION POINT (--sync only). A failure here does
+         * not unpublish anything: the caller adopts the new state and returns
+         * EIO to say that its durability is unknown. */
+        if (sync_commits && strand_sync(device)) {
+            degrade("fsync after commit failed (the operation is published; its durability is unknown)");
+            durability_error = 1;
+        }
     }
     return r;
 }
@@ -207,6 +245,14 @@ static void collect(State *s)
         else p = &n->next;
     }
 }
+/* Start a mutation: refuse it in degraded mode, else copy the state into a
+ * candidate that finish() publishes or discards. */
+static int begin(State *s)
+{
+    memset(s, 0, sizeof *s);
+    if (degraded) return -EROFS;
+    return copy_state(s);
+}
 static int finish(State *s, int r)
 {
     if (!r) collect(s);
@@ -214,6 +260,91 @@ static int finish(State *s, int r)
     if (!r) { dispose(&state); state = *s; memset(s, 0, sizeof *s); }
     dispose(s);
     if (!r && durability_error) { durability_error = 0; r = -EIO; }
+    return r;
+}
+#define MAX_PATH 4095
+static int by_path_cmp(const void *a, const void *b)
+{
+    return strcmp((*(Node *const *)a)->path, (*(Node *const *)b)->path);
+}
+static int by_ino_cmp(const void *a, const void *b)
+{
+    uint64_t x = (*(Node *const *)a)->ino, y = (*(Node *const *)b)->ino;
+    return x < y ? -1 : x > y;
+}
+static int by_index_cmp(const void *a, const void *b)
+{
+    uint64_t x = ((const Extent *)a)->index, y = ((const Extent *)b)->index;
+    return x < y ? -1 : x > y;
+}
+static int valid_path(const char *p)
+{
+    if (p[0] != '/') return 0;
+    if (!p[1]) return 1;
+    for (const char *c = p; *c;) {   /* c points at a '/' */
+        const char *end = strchr(c + 1, '/');
+        size_t len = end ? (size_t)(end - c - 1) : strlen(c + 1);
+        if (len == 0 || len > 255) return 0;
+        if ((len == 1 && c[1] == '.') || (len == 2 && c[1] == '.' && c[2] == '.')) return 0;
+        if (!end) break;
+        c = end;
+    }
+    return 1;
+}
+/*
+ * Semantic validation of a loaded snapshot, so that no later code acts on an
+ * impossible namespace: valid unique paths, a root directory with inode 1,
+ * every parent present and a directory, unique inodes below nextino, regular
+ * files and directories only, directories without data, and extents unique
+ * and within the file size (a stale extent past EOF would resurface old
+ * bytes after a truncate-extend). Sorting makes this O(n log n) in the number
+ * of nodes; extents are left sorted by index, which is semantically neutral.
+ */
+static int validate_state(State *s)
+{
+    size_t n = 0;
+    for (Node *x = s->nodes; x; x = x->next) n++;
+    if (!n) return -EIO;
+    Node **v = malloc(n * sizeof *v);
+    if (!v) return -ENOMEM;
+    size_t i = 0;
+    int r = 0;
+    for (Node *x = s->nodes; x; x = x->next) v[i++] = x;
+    for (i = 0; !r && i < n; i++) {
+        Node *x = v[i];
+        int dir = S_ISDIR(x->mode);
+        if (!valid_path(x->path) || (!dir && !S_ISREG(x->mode)) || x->ino == 0 || x->ino >= s->nextino)
+            r = -EIO;
+        else if (!strcmp(x->path, "/") && (!dir || x->ino != 1)) r = -EIO;
+        else if (dir && (x->size || x->count)) r = -EIO;
+        else if (x->count) {
+            qsort(x->ext, x->count, sizeof *x->ext, by_index_cmp);
+            uint64_t chunks = x->size / PAYLOAD + (x->size % PAYLOAD != 0);
+            for (size_t k = 0; !r && k < x->count; k++)
+                if (x->ext[k].index >= chunks || x->ext[k].address == NONE ||
+                    (k && x->ext[k].index == x->ext[k - 1].index))
+                    r = -EIO;
+        }
+    }
+    if (!r) {
+        qsort(v, n, sizeof *v, by_ino_cmp);
+        for (i = 1; !r && i < n; i++) if (v[i]->ino == v[i - 1]->ino) r = -EIO;
+    }
+    if (!r) {
+        qsort(v, n, sizeof *v, by_path_cmp);
+        if (strcmp(v[0]->path, "/")) r = -EIO; /* "/" sorts first when present */
+        for (i = 1; !r && i < n; i++) {
+            if (!strcmp(v[i]->path, v[i - 1]->path)) { r = -EIO; break; }
+            const char *slash = strrchr(v[i]->path, '/');
+            Node key = {0};
+            key.path = slash == v[i]->path ? strdup("/") : strndup(v[i]->path, (size_t)(slash - v[i]->path));
+            if (!key.path) { r = -ENOMEM; break; }
+            Node *kp = &key, **hit = bsearch(&kp, v, n, sizeof *v, by_path_cmp);
+            free(key.path);
+            if (!hit || !S_ISDIR((*hit)->mode)) r = -EIO;
+        }
+    }
+    free(v);
     return r;
 }
 static int load(void)
@@ -242,7 +373,11 @@ static int load(void)
     Node **tail = &state.nodes;
     for (uint64_t i = 0; i < prefix[1]; i++) {
         uint64_t f[10]; if ((r = take(&b, f, sizeof f))) goto done;
-        if (f[7] > b.size - b.pos || f[7] == SIZE_MAX || f[8] > SIZE_MAX / sizeof(Extent)) { r = -EIO; goto done; }
+        /* Validate every field before it sizes an allocation or is narrowed. */
+        if (f[7] == 0 || f[7] > b.size - b.pos || f[7] > MAX_PATH || f[8] > SIZE_MAX / sizeof(Extent) ||
+            f[1] > (S_IFMT | 07777) || f[2] > (uint64_t)INT64_MAX || f[3] > (uint64_t)INT64_MAX ||
+            f[5] > (uint64_t)INT64_MAX || f[4] >= 1000000000u || f[6] >= 1000000000u || f[9])
+            { r = -EIO; goto done; }
         Node *n = calloc(1, sizeof *n); if (!n) { r = -ENOMEM; goto done; }
         *tail = n; tail = &n->next;
         n->ino = f[0]; n->mode = (mode_t)f[1]; n->size = f[2];
@@ -252,6 +387,7 @@ static int load(void)
         if (!n->path) { r = -ENOMEM; goto done; }
         if ((r = take(&b, n->path, (size_t)f[7]))) goto done;
         n->path[f[7]] = 0;
+        if (memchr(n->path, 0, (size_t)f[7])) { r = -EIO; goto done; }
         if (n->count) {
             if (n->count > (b.size - b.pos) / sizeof *n->ext) { r = -EIO; goto done; }
             n->ext = malloc(n->count * sizeof *n->ext);
@@ -259,7 +395,8 @@ static int load(void)
             if ((r = take(&b, n->ext, n->count * sizeof *n->ext))) goto done;
         }
     }
-    if (b.pos != b.size || !by_path(&state, "/")) r = -EIO;
+    if (b.pos != b.size) r = -EIO;
+    if (!r) r = validate_state(&state);
 done: free(b.p); return r;
 }
 static Extent *extent(Node *n, uint64_t index)
@@ -321,12 +458,27 @@ static int fs_readdir(const char *p, void *buf, fuse_fill_dir_t filler, off_t of
     }
     return 0;
 }
+static Node *by_ino(State *s, uint64_t ino)
+{
+    for (Node *n = s->nodes; n; n = n->next) if (n->ino == ino) return n;
+    return NULL;
+}
+/*
+ * create/mkdir. Publishing the new name and handing a file handle to the
+ * kernel are separate outcomes: the open reference is taken only after
+ * finish() reports success. If publication succeeded but the durability
+ * sync failed (finish returns EIO with the new state adopted), the file
+ * exists in the published namespace but no handle was delivered, so no
+ * reference may remain (the kernel will never send a release for it).
+ */
 static int make_node(const char *p, mode_t mode, struct fuse_file_info *fi)
 {
-    State s; int r = copy_state(&s); if (r) return r;
+    if (strlen(p) > MAX_PATH) return -ENAMETOOLONG; /* must stay loadable */
+    State s; int r = begin(&s); if (r) return r;
     Node *par;
     r = parent(&s, p, &par);
     if (!r && by_path(&s, p)) r = -EEXIST;
+    if (!r && s.nextino == UINT64_MAX) r = -ENOSPC; /* inode numbers exhausted */
     uint64_t ino = 0;
     if (!r) {
         Node *n = calloc(1, sizeof *n);
@@ -334,11 +486,17 @@ static int make_node(const char *p, mode_t mode, struct fuse_file_info *fi)
         else {
             n->path = strdup(p);
             if (!n->path) { free(n); r = -ENOMEM; }
-            else { n->opens = fi ? 1 : 0; n->ino = ino = s.nextino++; n->mode = mode; stamp(n); stamp(par);
+            else { n->ino = ino = s.nextino++; n->mode = mode; stamp(n); stamp(par);
                 n->next = s.nodes; s.nodes = n; }
         }
     }
-    r = finish(&s, r); if (!r && fi) fi->fh = ino; return r;
+    r = finish(&s, r);
+    if (!r && fi) {
+        Node *n = by_ino(&state, ino);
+        n->opens++;
+        fi->fh = ino;
+    }
+    return r;
 }
 static int fs_mkdir(const char *p, mode_t mode) { return make_node(p, S_IFDIR | (mode & 07777), NULL); }
 static int fs_create(const char *p, mode_t mode, struct fuse_file_info *fi) { return make_node(p, S_IFREG | (mode & 07777), fi); }
@@ -375,14 +533,16 @@ static int fs_write(const char *p, const char *data, size_t size, off_t offset, 
 {
     if (offset < 0) return -EINVAL;
     if (size > INT_MAX || (uint64_t)offset > INT64_MAX - size) return -EFBIG;
-    State s; int r = copy_state(&s); if (r) return r;
+    State s; int r = begin(&s); if (r) return r;
     Node *n = by_handle(&s, p, fi);
     if (!n) r = -ENOENT; else if (S_ISDIR(n->mode)) r = -EISDIR;
     size_t done = 0; unsigned char buf[PAYLOAD];
     while (!r && done < size) {
         uint64_t at = (uint64_t)offset + done; size_t within = at % PAYLOAD;
         size_t part = PAYLOAD - within; if (part > size - done) part = size - done;
-        r = chunk(n, at / PAYLOAD, buf);
+        /* Read-modify-write only a partially covered chunk. A write covering
+         * the whole chunk never depends on (possibly damaged) old contents. */
+        r = part == PAYLOAD ? 0 : chunk(n, at / PAYLOAD, buf);
         if (!r) { memcpy(buf + within, data + done, part); r = store_chunk(n, at / PAYLOAD, buf); }
         done += part;
     }
@@ -392,7 +552,7 @@ static int fs_write(const char *p, const char *data, size_t size, off_t offset, 
 static int fs_truncate(const char *p, off_t size, struct fuse_file_info *fi)
 {
     if (size < 0) return -EINVAL;
-    State s; int r = copy_state(&s); if (r) return r;
+    State s; int r = begin(&s); if (r) return r;
     Node *n = by_handle(&s, p, fi);
     if (!n) r = -ENOENT; else if (S_ISDIR(n->mode)) r = -EISDIR;
     if (!r && (uint64_t)size < n->size) {
@@ -411,7 +571,7 @@ static int fs_truncate(const char *p, off_t size, struct fuse_file_info *fi)
 }
 static int remove_node(const char *p, int directory)
 {
-    State s; int r = copy_state(&s); if (r) return r;
+    State s; int r = begin(&s); if (r) return r;
     Node *n, *par; r = lookup(&s, p, &n);
     if (!r) r = parent(&s, p, &par);
     if (!r && directory && !S_ISDIR(n->mode)) r = -ENOTDIR;
@@ -425,7 +585,7 @@ static int fs_rmdir(const char *p) { return remove_node(p, 1); }
 static int fs_rename(const char *from, const char *to, unsigned flags)
 {
     if (flags & ~RENAME_NOREPLACE) return -EINVAL;
-    State s; int r = copy_state(&s); if (r) return r;
+    State s; int r = begin(&s); if (r) return r;
     Node *src, *oldpar, *newpar;
     r = lookup(&s, from, &src);
     if (!r) r = parent(&s, from, &oldpar);
@@ -437,8 +597,13 @@ static int fs_rename(const char *from, const char *to, unsigned flags)
     if (dst && (flags & RENAME_NOREPLACE)) r = -EEXIST;
     if (!r && dst && S_ISDIR(src->mode) != S_ISDIR(dst->mode)) r = S_ISDIR(src->mode) ? -ENOTDIR : -EISDIR;
     if (!r && dst && S_ISDIR(dst->mode) && has_children(&s, dst)) r = -ENOTEMPTY;
-    if (!r && dst) { free(dst->path); dst->path = NULL; }
     size_t oldlen = strlen(from);
+    /* Every renamed path must stay within the length a snapshot may hold;
+     * libfuse builds full paths without a PATH_MAX limit. */
+    for (Node *n = s.nodes; !r && n; n = n->next)
+        if (n->path && (n == src || below(n->path, from)) && strlen(to) + strlen(n->path) - oldlen > MAX_PATH)
+            r = -ENAMETOOLONG;
+    if (!r && dst) { free(dst->path); dst->path = NULL; }
     for (Node *n = s.nodes; !r && n; n = n->next) {
         if (!n->path || (n != src && !below(n->path, from))) continue;
         size_t len = strlen(to) + strlen(n->path + oldlen) + 1;
@@ -452,7 +617,7 @@ static int fs_rename(const char *from, const char *to, unsigned flags)
 }
 static int fs_utimens(const char *p, const struct timespec tv[2], struct fuse_file_info *fi)
 {
-    State s; int r = copy_state(&s); if (r) return r;
+    State s; int r = begin(&s); if (r) return r;
     Node *n = by_handle(&s, p, fi);
     if (!n) r = -ENOENT;
     if (!r) {
@@ -462,6 +627,25 @@ static int fs_utimens(const char *p, const struct timespec tv[2], struct fuse_fi
         n->ctime = now;
     }
     return finish(&s, r);
+}
+/*
+ * Application fsync(2)/fdatasync(2) and fsync on a directory. Every mutating
+ * callback has already published its transaction before returning, so the
+ * only remaining work is to make the device durable. Without these
+ * callbacks libfuse answers ENOSYS and the kernel then reports success for
+ * every later fsync without flushing anything. After a failed sync, or in
+ * degraded mode, durability cannot be confirmed and EIO is returned.
+ */
+static int fs_fsync(const char *p, int datasync, struct fuse_file_info *fi)
+{
+    (void)p; (void)datasync; (void)fi;
+    if (degraded) return -EIO;
+    if (strand_sync(device)) { degrade("fsync failed (durability of published state unknown)"); return -EIO; }
+    return 0;
+}
+static int fs_fsyncdir(const char *p, int datasync, struct fuse_file_info *fi)
+{
+    return fs_fsync(p, datasync, fi);
 }
 static void *fs_init(struct fuse_conn_info *conn, struct fuse_config *cfg)
 {
@@ -475,21 +659,38 @@ static const struct fuse_operations operations = {
     .init = fs_init, .getattr = fs_getattr, .readdir = fs_readdir,
     .mkdir = fs_mkdir, .rmdir = fs_rmdir, .create = fs_create, .open = fs_open,
     .release = fs_release, .read = fs_read, .write = fs_write, .truncate = fs_truncate,
-    .unlink = fs_unlink, .rename = fs_rename, .utimens = fs_utimens
+    .unlink = fs_unlink, .rename = fs_rename, .utimens = fs_utimens,
+    .fsync = fs_fsync, .fsyncdir = fs_fsyncdir
 };
 #ifndef STRATUMFS_TEST
 int main(int argc, char **argv)
 {
     const char *prog = argv[0];
-    if (argc > 1 && !strcmp(argv[1], "--sync")) { sync_commits = 1; argv++; argc--; }
+    unsigned open_flags = 0;
+    while (argc > 1 && !strncmp(argv[1], "--", 2)) {
+        if (!strcmp(argv[1], "--sync")) sync_commits = 1;
+        else if (!strcmp(argv[1], "--discard-corrupt-tail")) open_flags |= STRAND_DISCARD_CORRUPT_TAIL;
+        else break;
+        argv++; argc--;
+    }
     if (argc < 3) {
-        fprintf(stderr, "usage: %s [--sync] image mountpoint [FUSE options]\n", prog);
+        fprintf(stderr, "usage: %s [--sync] [--discard-corrupt-tail] image mountpoint [FUSE options]\n", prog);
         return 2;
     }
     strand_faults_t faults;
     if (strand_faults_from_env(&faults)) { perror("STRAND_* environment"); return 2; }
-    device = strand_open(argv[1], &faults);
+    device = strand_open(argv[1], &faults, open_flags);
+    if (!device && errno == ENOTRECOVERABLE) {
+        fprintf(stderr, "%s: %s: the newest data in the image is a completely written block that "
+                "fails its checksum (corruption, not an interrupted write). Mounting would silently "
+                "expose an older state, so the mount is refused. To mount the newest intact state "
+                "and discard the damaged tail, use --discard-corrupt-tail.\n", prog, argv[1]);
+        return 1;
+    }
     if (!device) { fprintf(stderr, "%s: %s: %s\n", prog, argv[1], strerror(errno)); return 1; }
+    if (strand_discarded_tail(device))
+        fprintf(stderr, "%s: warning: discarded corrupt block at offset %llu and everything after it; "
+                "mounting the newest intact state\n", prog, (unsigned long long)strand_discarded_tail(device));
     int r = load();
     if (!r && !state.nodes) {
         Node *root = calloc(1, sizeof *root);
@@ -498,7 +699,10 @@ int main(int argc, char **argv)
             if (!root->path) { free(root); r = -ENOMEM; }
             else { stamp(root); state.nodes = root; state.nextino = 2; r = save(&state); } }
     }
-    if (r) { fprintf(stderr, "mount recovery: %s\n", strerror(-r)); dispose(&state); strand_close(device); return 1; }
+    if (r) {
+        fprintf(stderr, "%s: %s: cannot recover file system state: %s\n", prog, argv[1], strerror(-r));
+        dispose(&state); strand_close(device); return 1;
+    }
     char **args = calloc((size_t)argc + 1, sizeof *args);
     if (!args) { dispose(&state); strand_close(device); return 1; }
     int n = 0; args[n++] = (char *)prog;

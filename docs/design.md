@@ -5,9 +5,11 @@ on an append-only device ([device.md](device.md)). Nothing is updated in
 place. Each mutating operation stages new blocks and then publishes a
 complete new metadata snapshot with one final append.
 
-> Status: this describes the Milestone 1 implementation, a single source file
-> `src/stratumfs.c`. Planned changes (portable serialization, sorted extents,
-> caching, bounded retries, modularization) are noted where relevant.
+> Status: this describes the implementation as of Milestone 2, still a
+> single source file `src/stratumfs.c`. Failure semantics, the recovery
+> policy and measured recovery costs are in [reliability.md](reliability.md).
+> Planned changes (portable serialization, sorted extents, caching,
+> modularization) are noted where relevant.
 
 ## Block types
 
@@ -55,31 +57,50 @@ written. The COMMIT then points at the first page.
 Every mutating callback (create, mkdir, write, truncate, unlink, rmdir,
 rename, utimens) follows the same path:
 
-1. Deep-copy the in-memory state into a *candidate*.
+1. Refuse the operation with `EROFS` if the file system is degraded (see
+   below); otherwise deep-copy the in-memory state into a *candidate*.
 2. Apply the operation to the candidate. Writes and truncates append new DATA
    blocks for every touched chunk: read the old chunk (or zeros), overlay the
    new bytes, append.
 3. Serialize the candidate and append its META pages.
 4. Append one COMMIT block naming the first META page.
-5. Only after the COMMIT append returns, swap the candidate into memory and
-   return success to the kernel.
+5. The COMMIT append returning success is the **publication point**. Only
+   then is the candidate swapped into memory; once published, it is never
+   rolled back.
+6. With `--sync`, a sync after the COMMIT is the **durability confirmation
+   point**. Then return to the kernel.
 
 Every block appended in steps 2–4 records the *previous* committed COMMIT in
 its `root` field. The COMMIT itself records it too, but recovery never needs
 that value.
 
-On any error before step 4 the candidate is discarded. The staged blocks stay
-on the device, unreachable, and the operation reports the error. Write faults
-(`EIO`) are retried indefinitely with identical bytes; a bounded retry policy
-is planned for Milestone 2.
+On any definite failure before the publication point the candidate is
+discarded. The staged blocks stay on the device, unreachable, and the
+operation reports the error.
+
+* **Bounded retries.** Each block append is attempted at most 32 times. Only
+  `EIO` is retried, and only while the device is not poisoned: a host error
+  is resolved by a byte-exact read-back, so a non-poisoned failure means no
+  block was created. Other errors (`ENOSPC`, ...) are returned at once.
+* **Degraded mode.** If the device cannot tell whether an append completed
+  (it becomes *poisoned*), or any `fsync` fails (the `--sync` barriers or an
+  application `fsync(2)`), the process can no longer know the authoritative
+  root or its durability. It then refuses all further mutations with
+  `EROFS`. Reads, `release` and the cleanup of unlinked files continue; a
+  remount re-establishes the state from the media.
+* **Handles.** `create` takes the file's open reference only after
+  publication succeeds. A create that was published but whose durability
+  sync failed returns `EIO` and leaves no reference, since the kernel never
+  received a handle to release.
 
 **Power-loss mode (`--sync`).** These are explicit durability barriers; they
 are not a proven power-loss guarantee, and no power-cut testing has been done.
-The mode adds `strand_sync` before step 4, so the
-COMMIT can never be persisted ahead of the blocks it references, and again
-after it, so a successful return is durable. If the second sync fails, the
-snapshot is already published, so memory adopts it, but the callback returns
-`EIO` because durability is unknown.
+The mode adds a `strand_sync` before the COMMIT append, so the COMMIT can never
+be persisted ahead of the blocks it references, and another after it. If the
+second sync fails, the snapshot is already published, so memory adopts it, the
+callback returns `EIO` (durability unknown), and the file system degrades.
+The full matrix of outcomes is in
+[reliability.md](reliability.md#publication-durability-and-application-level-synchronization).
 
 ## Recovery
 
@@ -90,8 +111,34 @@ Mounting:
 2. If it is a COMMIT, that is the committed root. If it is DATA or META, its
    `root` field names the committed root directly. A `root` of `UINT64_MAX`
    means no commit ever completed, so the file system is initialized empty.
-3. Read and validate that COMMIT, follow its META chain, and rebuild nodes and
-   extent maps. File contents are not read.
+3. Read and validate that COMMIT, follow its META chain (links must point to
+   strictly earlier offsets, which rules out cycles), rebuild nodes and extent
+   maps, and validate the result semantically before using it. File contents
+   are not read.
+
+Any inconsistency makes the mount fail with `EIO`. A mount failure never
+formats over an image: initialization happens only when the device holds no
+committed root at all.
+
+**Snapshot validation.** Every field is range-checked before it sizes an
+allocation or is narrowed: path length, extent count against the bytes that
+remain, mode bits, nanoseconds and the reserved field. Then the namespace is
+checked:
+
+* paths are absolute and canonical (no empty, `.` or `..` components, no NUL
+  bytes, components of at most 255 bytes, total of at most 4,095 bytes) and
+  unique;
+* `/` exists, is a directory and has inode 1;
+* every parent exists and is a directory;
+* inodes are unique and below the next-inode counter;
+* only regular files and directories occur, and directories have no data;
+* extents are unique and lie within the file size (a stale extent past EOF
+  would resurface old bytes after a truncate-extend).
+
+This costs O(L · n log n + E log E) for n nodes, E extents and paths of up to
+L bytes ([reliability.md](reliability.md#recovery-complexity)). Extent references are checked
+when they are read: a reference to a missing block or a non-DATA block
+fails that read with `EIO`, and contents are never fabricated.
 
 Mount cost has three separate parts:
 
@@ -127,20 +174,52 @@ new state, never a mixture. Once a callback has returned success, its COMMIT
 exists, so the operation survives. Callbacks are serialized (`-s`), so one
 operation cannot publish another's partial state.
 
-**These arguments assume crashes, not corruption.** If the newest
-*complete* block is damaged after it was written (bit rot), the device cannot
-tell it apart from a torn append. It reports the previous valid block as the
-newest, and recovery silently mounts an older committed state (a rollback)
-rather than failing. This is a known limitation.
+**The unit of atomicity is one FUSE request, not one system call.** The
+kernel may split a single `write(2)` into several WRITE requests; it was
+observed splitting a 16 KiB unaligned `pwrite` at a page boundary into
+1,494 + 14,890 bytes. Each request is its own transaction, so a crash can
+leave a prefix of a large write committed. That is ordinary POSIX behavior
+(a short or failed write), and the randomized crash campaign models it
+explicitly.
 
-`tests/fs_test.c` checks this at every append boundary of a multi-block write
-and of a rename whose snapshot spans two pages. It kills both just after an
-append and midway through one, with 40% write faults.
+**These arguments assume crashes, not corruption.** Corruption handling is a
+separate policy ([reliability.md](reliability.md#recovery-policy-for-damaged-images)).
+Detectable damage to a completely written frame at the tail makes the mount
+fail rather than roll back silently. Damage that erases the evidence of
+completeness cannot be told apart from a torn append and still rolls back.
+
+`tests/fs_test.c` checks the crash argument at every append boundary of a
+multi-block write and of a rename whose snapshot spans two pages, killing the
+process both just after an append and midway through one, with 40% write
+faults. `tests/integration_test.py --campaign` checks it end to end through
+the kernel with random workloads and crash points.
+
+## Synchronization callbacks
+
+* `fsync`, `fdatasync` and `fsync` on a directory call `strand_sync`, which
+  makes everything published so far durable as far as `fsync` can. Failure
+  returns `EIO` and degrades. Without these callbacks, libfuse would answer
+  `ENOSYS` and the kernel would then report success for every `fsync`
+  without flushing.
+* `flush` (on `close`) is not implemented, because nothing is buffered, and
+  `close` gives no durability.
+* `release` drops a reference and does no I/O.
+
+Details and the full failure matrix:
+[reliability.md](reliability.md#publication-durability-and-application-level-synchronization).
 
 ## File system semantics
 
 * **Sparse files.** Unwritten chunks are holes that read as zeros. Writing
   past EOF zero-fills the gap.
+* **Writes** read-modify-write a partially covered chunk; a write request
+  covering a whole chunk does not read the old contents.
+* **Damaged data.** A read or write request that needs a chunk whose block
+  fails verification returns `EIO` as a whole; data is never fabricated, and
+  damage is never treated as a hole.
+* **Limits.** Paths are limited to 4,095 bytes at create and at rename
+  (including renamed descendants), and inode exhaustion returns `ENOSPC`,
+  so every published snapshot passes mount-time validation.
 * **Truncate.** Shrinking drops whole chunks past EOF and rewrites the
   boundary chunk with its tail zeroed, so old bytes never reappear when the
   file grows again.
@@ -165,6 +244,7 @@ append and midway through one, with 40% write faults.
 * **Whole-chunk rewrite.** A small write rewrites each touched 64 KiB chunk.
   A 4 KiB overwrite costs about 16× its size in DATA bytes.
 * **Linear lookups.** Path lookup and extent lookup scan linearly.
+* **Unit of atomicity.** One FUSE request; large writes may be split.
 * **No reclamation.** History is never reclaimed; the image only grows.
 * **Single-threaded.** FUSE runs with `-s`.
 
