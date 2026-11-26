@@ -1,5 +1,6 @@
 # StratumFS build and regression workflow. The file system needs Linux with
-# libfuse3; on other hosts use the docker-* targets.
+# libfuse3; on other hosts use the docker-* targets. See docs/reliability.md
+# for what each target verifies.
 
 CC      ?= cc
 CFLAGS  ?= -O2 -g
@@ -29,7 +30,7 @@ export ASAN_OPTIONS  ?= detect_leaks=1:halt_on_error=1:abort_on_error=0:exitcode
 export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
 
 .PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan \
-        integration integration-asan integration-ubsan crash-campaign check check-fuse \
+        integration integration-asan integration-ubsan crash-campaign diag-recovery check check-fuse \
         docker-image docker-build docker-test docker-check docker-shell FORCE
 
 all: $(BUILD)/stratumfs
@@ -39,7 +40,9 @@ help:
 	@echo 'Unit tests:   test, test-release (-DNDEBUG), test-asan, test-ubsan, check (all four, -Werror)'
 	@echo 'FUSE (Linux): integration, integration-asan, integration-ubsan,'
 	@echo '              crash-campaign SEEDS="1 2 3" ROUNDS=100, check-fuse (all of these)'
+	@echo 'Diagnostics:  diag-recovery (recovery-cost measurements; not a benchmark)'
 	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell'
+	@echo 'See docs/reliability.md#regression-workflow.'
 
 $(BUILD):
 	mkdir -p $@
@@ -58,6 +61,9 @@ $(BUILD)/fs_test: tests/fs_test.c tests/check.h $(FS) $(BUILD)/.flags
 # The device has no FUSE dependency and builds on any POSIX host.
 $(BUILD)/strand_test: tests/strand_test.c tests/check.h $(DEVICE) $(BUILD)/.flags
 	$(CC) $(ALLFLAGS) -o $@ tests/strand_test.c device/strand.c
+
+$(BUILD)/recovery_diag: bench/recovery_diag.c $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ bench/recovery_diag.c device/strand.c $(FUSE_LIBS)
 
 test: $(BUILD)/strand_test $(BUILD)/fs_test
 	$(TIMEOUT) $(BUILD)/strand_test
@@ -100,6 +106,9 @@ ROUNDS ?= 100
 crash-campaign: all
 	$(PYTHON) tests/integration_test.py --binary $(BUILD)/stratumfs --campaign \
 	    --seeds $(SEEDS) --rounds $(ROUNDS)
+
+diag-recovery: $(BUILD)/recovery_diag
+	$(BUILD)/recovery_diag
 
 # Everything that does not need FUSE, then everything that does.
 check:

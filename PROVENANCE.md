@@ -52,7 +52,11 @@ None of the course-provided material is in this repository:
   offsets, end-of-file discovery of the newest block, deterministic fault and
   crash injection, an explicit sync primitive, and single-writer locking. The
   CRC-32 implementation is also new.
-* **Tests.** `tests/strand_test.c` is new.
+* **Tests.** `tests/strand_test.c`, `tests/integration_test.py` (real-kernel
+  FUSE tests and the randomized crash campaign), `tests/check.h` and
+  `bench/recovery_diag.c` are new. `tests/fs_test.c` grew from the coursework
+  test into the failure-matrix and malformed-image suite described in
+  [docs/reliability.md](docs/reliability.md).
 * **Build and documentation.** The build system, the Docker environment and
   all documentation are new.
 
