@@ -1,4 +1,4 @@
-# StratumFS build and test workflow. The file system needs Linux with
+# StratumFS build and regression workflow. The file system needs Linux with
 # libfuse3; on other hosts use the docker-* targets.
 
 CC      ?= cc
@@ -20,6 +20,7 @@ DEVICE  := device/strand.c device/strand.h
 FS      := src/stratumfs.c $(DEVICE)
 # Unit tests are killed rather than allowed to hang.
 TIMEOUT := $(shell command -v timeout >/dev/null 2>&1 && echo "timeout --signal=KILL 900")
+PYTHON  ?= python3
 
 # Sanitizer runtime options: any finding fails the run (nonzero exit);
 # leak detection is on. Crash-injection tests kill children with SIGKILL,
@@ -27,15 +28,18 @@ TIMEOUT := $(shell command -v timeout >/dev/null 2>&1 && echo "timeout --signal=
 export ASAN_OPTIONS  ?= detect_leaks=1:halt_on_error=1:abort_on_error=0:exitcode=86
 export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
 
-.PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan check \
-        docker-image docker-build docker-test docker-shell FORCE
+.PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan \
+        integration integration-asan integration-ubsan crash-campaign check check-fuse \
+        docker-image docker-build docker-test docker-check docker-shell FORCE
 
 all: $(BUILD)/stratumfs
 
 help:
 	@echo 'Build:        all (build/stratumfs), release, asan, ubsan, clean'
 	@echo 'Unit tests:   test, test-release (-DNDEBUG), test-asan, test-ubsan, check (all four, -Werror)'
-	@echo 'Docker:       docker-test, docker-shell'
+	@echo 'FUSE (Linux): integration, integration-asan, integration-ubsan,'
+	@echo '              crash-campaign SEEDS="1 2 3" ROUNDS=100, check-fuse (all of these)'
+	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell'
 
 $(BUILD):
 	mkdir -p $@
@@ -82,12 +86,33 @@ ubsan:
 test-ubsan:
 	$(MAKE) $(UBSAN_FLAGS) all test
 
-# All unit-level configurations.
+# ---- real-kernel FUSE (needs /dev/fuse and fusermount3) ----
+integration: all
+	$(PYTHON) tests/integration_test.py --binary $(BUILD)/stratumfs
+integration-asan:
+	$(MAKE) $(ASAN_FLAGS) all
+	$(PYTHON) tests/integration_test.py --binary build/asan/stratumfs --sanitized
+integration-ubsan:
+	$(MAKE) $(UBSAN_FLAGS) all
+	$(PYTHON) tests/integration_test.py --binary build/ubsan/stratumfs --sanitized
+SEEDS  ?= 1 2 3
+ROUNDS ?= 100
+crash-campaign: all
+	$(PYTHON) tests/integration_test.py --binary $(BUILD)/stratumfs --campaign \
+	    --seeds $(SEEDS) --rounds $(ROUNDS)
+
+# Everything that does not need FUSE, then everything that does.
 check:
 	$(MAKE) WERROR=1 all test
 	$(MAKE) WERROR=1 test-release
 	$(MAKE) WERROR=1 test-asan
 	$(MAKE) WERROR=1 test-ubsan
+check-fuse:
+	$(MAKE) WERROR=1 integration
+	$(MAKE) WERROR=1 integration-asan
+	$(MAKE) WERROR=1 integration-ubsan
+	$(MAKE) WERROR=1 crash-campaign
+
 # ---- Docker (native architecture of the host: arm64 or amd64) ----
 IMAGE       ?= stratumfs-dev
 PLATFORM    ?=
@@ -107,5 +132,7 @@ docker-build: docker-image
 	$(DOCKER_RUN) $(DIMG) $(IN_COPY) WERROR=1 all
 docker-test: docker-image
 	$(DOCKER_RUN) $(DIMG) $(IN_COPY) WERROR=1 all test
+docker-check: docker-image
+	$(DOCKER_RUN) $(DOCKER_FUSE) $(DIMG) $(IN_COPY) check check-fuse
 docker-shell: docker-image
 	$(DOCKER_RUN) -it $(DOCKER_FUSE) $(DIMG) bash
