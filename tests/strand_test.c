@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE /* macOS hides mkdtemp under strict POSIX; no effect on Linux */
 #include "strand.h"
+#include "check.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -12,12 +13,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-/* Unlike assert(), CHECK is never compiled out. */
-static int failures;
-#define CHECK(cond) do { if (!(cond)) { \
-    fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
-    failures++; return; } } while (0)
 
 static char dir[] = "/tmp/strand-test-XXXXXX";
 static char path[256];
@@ -146,6 +141,7 @@ static void test_faults(void)
 
 static void crash_child(int torn)
 {
+    fflush(NULL);
     pid_t pid = fork();
     if (pid == 0) {
         strand_faults_t f = {.crash_at = 1, .crash_torn = torn};
@@ -157,11 +153,7 @@ static void crash_child(int torn)
         _exit(3); /* not reached: the append kills the process */
     }
     int st;
-    waitpid(pid, &st, 0);
-    if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) {
-        fprintf(stderr, "crash child did not die by SIGKILL\n");
-        failures++;
-    }
+    CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
 }
 
 static void test_crash(void)
@@ -306,14 +298,12 @@ int main(void)
         {"corruption", test_corruption}, {"env", test_env}, {"lock", test_lock},
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
-        int before = failures;
-        tests[i].fn();
-        printf("%-12s %s\n", tests[i].name, failures == before ? "ok" : "FAILED");
+        tests[i].fn(); /* a failed CHECK exits with status 1 */
+        printf("%-12s ok\n", tests[i].name);
     }
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "could not remove %s\n", dir);
-    if (failures) { printf("strand_test: %d failure(s)\n", failures); return 1; }
     puts("PASS: strand device");
     return 0;
 }

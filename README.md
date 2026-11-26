@@ -83,6 +83,7 @@ Inside a Linux environment with `gcc`, `pkg-config` and `libfuse3-dev`:
 ```sh
 make                    # builds build/stratumfs
 make test               # device tests and in-process crash-boundary tests
+make check              # also release (-DNDEBUG), ASan and UBSan builds of the tests
 
 mkdir -p mnt
 ./build/stratumfs disk.img mnt -f &     # creates disk.img on first use

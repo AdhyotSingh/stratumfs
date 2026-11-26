@@ -1,61 +1,111 @@
-# StratumFS build. The file system needs Linux with libfuse3; on other hosts
-# use the docker-* targets, which run the same targets in a Linux container.
+# StratumFS build and test workflow. The file system needs Linux with
+# libfuse3; on other hosts use the docker-* targets.
 
 CC      ?= cc
 CFLAGS  ?= -O2 -g
+SANFLAGS ?=
 WARN    := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wformat=2 \
            -Wstrict-prototypes -Wvla -Wundef
 ifeq ($(WERROR),1)
 WARN    += -Werror
 endif
-CPPFLAGS += -D_FILE_OFFSET_BITS=64 -Idevice
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -Idevice -Itests
 BUILD   ?= build
+ALLFLAGS = $(CPPFLAGS) $(CFLAGS) $(SANFLAGS) $(WARN)
 
 FUSE_CFLAGS = $(shell pkg-config fuse3 --cflags)
 FUSE_LIBS   = $(shell pkg-config fuse3 --libs)
 
 DEVICE  := device/strand.c device/strand.h
 FS      := src/stratumfs.c $(DEVICE)
+# Unit tests are killed rather than allowed to hang.
+TIMEOUT := $(shell command -v timeout >/dev/null 2>&1 && echo "timeout --signal=KILL 900")
 
-.PHONY: all test clean docker-image docker-build docker-test docker-shell
+# Sanitizer runtime options: any finding fails the run (nonzero exit);
+# leak detection is on. Crash-injection tests kill children with SIGKILL,
+# which the tests distinguish from sanitizer exits (status 1 / SIGABRT).
+export ASAN_OPTIONS  ?= detect_leaks=1:halt_on_error=1:abort_on_error=0:exitcode=86
+export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
+
+.PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan check \
+        docker-image docker-build docker-test docker-shell FORCE
 
 all: $(BUILD)/stratumfs
+
+help:
+	@echo 'Build:        all (build/stratumfs), release, asan, ubsan, clean'
+	@echo 'Unit tests:   test, test-release (-DNDEBUG), test-asan, test-ubsan, check (all four, -Werror)'
+	@echo 'Docker:       docker-test, docker-shell'
 
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/stratumfs: $(FS) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(FUSE_CFLAGS) -o $@ src/stratumfs.c device/strand.c $(FUSE_LIBS)
+# Rebuild everything in $(BUILD) whenever the compiler or flags change, so a
+# build directory never mixes configurations.
+$(BUILD)/.flags: FORCE | $(BUILD)
+	@echo '$(CC) $(ALLFLAGS)' | cmp -s - $@ || echo '$(CC) $(ALLFLAGS)' > $@
 
-$(BUILD)/fs_test: tests/fs_test.c $(FS) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(FUSE_CFLAGS) -o $@ tests/fs_test.c device/strand.c $(FUSE_LIBS)
+$(BUILD)/stratumfs: $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ src/stratumfs.c device/strand.c $(FUSE_LIBS)
+
+$(BUILD)/fs_test: tests/fs_test.c tests/check.h $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/fs_test.c device/strand.c $(FUSE_LIBS)
 
 # The device has no FUSE dependency and builds on any POSIX host.
-$(BUILD)/strand_test: tests/strand_test.c $(DEVICE) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -o $@ tests/strand_test.c device/strand.c
+$(BUILD)/strand_test: tests/strand_test.c tests/check.h $(DEVICE) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) -o $@ tests/strand_test.c device/strand.c
 
 test: $(BUILD)/strand_test $(BUILD)/fs_test
-	$(BUILD)/strand_test
-	$(BUILD)/fs_test
+	$(TIMEOUT) $(BUILD)/strand_test
+	$(TIMEOUT) $(BUILD)/fs_test
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf build
 
+# ---- configurations (each in its own build directory) ----
+RELEASE_FLAGS = BUILD=build/release CFLAGS="-O2 -g -DNDEBUG"
+ASAN_FLAGS    = BUILD=build/asan CFLAGS="-O1 -g -fno-omit-frame-pointer" \
+                SANFLAGS="-fsanitize=address"
+UBSAN_FLAGS   = BUILD=build/ubsan CFLAGS="-O1 -g -fno-omit-frame-pointer" \
+                SANFLAGS="-fsanitize=undefined -fno-sanitize-recover=all"
+
+release:
+	$(MAKE) $(RELEASE_FLAGS) all
+test-release:
+	$(MAKE) $(RELEASE_FLAGS) all test
+asan:
+	$(MAKE) $(ASAN_FLAGS) all build/asan/strand_test build/asan/fs_test
+test-asan:
+	$(MAKE) $(ASAN_FLAGS) all test
+ubsan:
+	$(MAKE) $(UBSAN_FLAGS) all build/ubsan/strand_test build/ubsan/fs_test
+test-ubsan:
+	$(MAKE) $(UBSAN_FLAGS) all test
+
+# All unit-level configurations.
+check:
+	$(MAKE) WERROR=1 all test
+	$(MAKE) WERROR=1 test-release
+	$(MAKE) WERROR=1 test-asan
+	$(MAKE) WERROR=1 test-ubsan
 # ---- Docker (native architecture of the host: arm64 or amd64) ----
 IMAGE       ?= stratumfs-dev
-DOCKER_RUN  := docker run --rm -v "$(CURDIR)":/src -w /src
+PLATFORM    ?=
+DOCKER_RUN  := docker run --rm $(if $(PLATFORM),--platform $(PLATFORM)) \
+               -v "$(CURDIR)":/src:ro -w /tmp
 # Mounting FUSE inside a container needs the device node and SYS_ADMIN.
 DOCKER_FUSE := --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+# The source is mounted read-only and copied, so builds for different
+# architectures never share artifacts with each other or with the host.
+IN_COPY     := sh -c 'cp -r /src /tmp/w && cd /tmp/w && rm -rf build && make "$$@"' make
 
 docker-image:
-	docker build -t $(IMAGE) .
+	docker build $(if $(PLATFORM),--platform $(PLATFORM)) -t $(IMAGE)$(if $(PLATFORM),-$(subst /,-,$(PLATFORM))) .
 
-# Build artifacts stay inside the container (/tmp/build), not in the host tree.
+DIMG = $(IMAGE)$(if $(PLATFORM),-$(subst /,-,$(PLATFORM)))
 docker-build: docker-image
-	$(DOCKER_RUN) $(IMAGE) make BUILD=/tmp/build WERROR=1 all
-
+	$(DOCKER_RUN) $(DIMG) $(IN_COPY) WERROR=1 all
 docker-test: docker-image
-	$(DOCKER_RUN) $(IMAGE) make BUILD=/tmp/build WERROR=1 all test
-
+	$(DOCKER_RUN) $(DIMG) $(IN_COPY) WERROR=1 all test
 docker-shell: docker-image
-	$(DOCKER_RUN) -it $(DOCKER_FUSE) $(IMAGE) bash
+	$(DOCKER_RUN) -it $(DOCKER_FUSE) $(DIMG) bash
