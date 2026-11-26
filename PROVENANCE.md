@@ -69,7 +69,12 @@ During development, the course-provided FUSE and randomized crash harnesses
 were run privately against StratumFS as an additional regression check. They
 are not part of this repository, and its results do not depend on them.
 
-## Redistribution
+## Publication and licensing
 
-No software license has been granted. Public redistribution is pending
-confirmation that it is permitted.
+Permission to publish this coursework-derived implementation has been
+obtained from the relevant academic authority. That permission covers
+publishing the source in this repository. It is not a software license, and
+it does not extend to the course-provided materials, which remain excluded.
+
+No software license has been granted. All rights are reserved: no permission
+to copy, modify or redistribute the code is granted to third parties.
