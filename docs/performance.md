@@ -440,7 +440,8 @@ With the cache, random reads within a 16 MiB file fall from ≈ 315 µs to
 ≈ 80 µs, and repeated reads that the kernel would otherwise reissue to the
 daemon from ≈ 312 µs to ≈ 77 µs; where the kernel page cache already serves
 the reads ("hot", kernel-cache) the DATA cache changes nothing. The
-remaining ≈ 75 µs is the FUSE round trip and kernel readahead.
+remaining ≈ 75 µs is the FUSE round trip, kernel page handling and the
+chunk copy.
 
 ### Recovery
 
@@ -463,7 +464,7 @@ purpose and still take the O(E log E) path.
   single loads and stores, metadata operations and mounts cost the same as
   native struct copies. Snapshots dominated by extents cost more to encode
   field by field: whole-chunk writes to 10,000- and 100,000-extent files are
-  **5–8 % slower** than Milestone 2 (p99 up to +15 %). A first version with
+  **3–7 % slower** than Milestone 2 (median; p99 up to +15 %). A first version with
   loop-based helpers was 8–20 % slower and was replaced before committing.
 * **Binary search** (M3.3) cut extent comparisons by 98.5–99.98 % for files
   of 1,000+ extents (−42 % even at 10), and removed the lookup cost from

@@ -9,10 +9,12 @@ complete metadata snapshot with a single atomic append. After a crash at any
 point, the file system recovers exactly the last committed state, and finding
 that state does not depend on how much history the device holds.
 
-> **Status:** early development (Milestone 2 of 4). The core file system, an
-> independent storage backend and a reliability and regression baseline
-> (fault injection, sanitizers, real-kernel FUSE tests) are in place.
-> Modularization, performance work, benchmarks and CI are still to come.
+> **Status:** early development (Milestone 3 of 4). The core file system, an
+> independent storage backend, a reliability and regression baseline (fault
+> injection, sanitizers, real-kernel FUSE tests), a modular architecture, a
+> versioned portable on-disk format, sorted extent indexing, an optional
+> DATA cache and comparative benchmarks are in place. Publication-quality
+> benchmarks and CI are still to come.
 
 ## How it works
 
@@ -151,7 +153,12 @@ All tests are independent of the original coursework's test suites.
   ordinary system calls (namespace, data, handles, persistence, injected
   failures, `fsync`, corrupt tails and the override, reachable corruption,
   unsupported format versions, startup errors), with deadlines and a
-  watchdog.
+  watchdog. The suite also runs with the DATA cache enabled and against
+  sanitizer-instrumented daemons.
+* **Extents and cache** (`tests/extent_test.c`, `tests/cache_test.c`): the
+  sorted-extent invariant with a seeded differential test, and cache
+  capacity, LRU order, verified admission, device-instance isolation and
+  invalidation.
 * **Interoperability** (`tests/interop.sh`): images move between arm64 and
   amd64 and between Milestone 2 and current builds, with identical
   snapshot bytes on both architectures.
@@ -169,8 +176,7 @@ so the same injection drives in-process tests and the real FUSE daemon.
 
 ## Known limitations
 
-* Every mutation rewrites the full metadata snapshot, and a small write
-  rewrites the whole 64 KiB chunk it touches.
+* A small write rewrites the whole 64 KiB chunk it touches.
 * Path lookups are linear scans of the namespace. Extent lookups are
   binary searches of a sorted array, whose insertions still move elements
   ([docs/performance.md](docs/performance.md)).
@@ -189,9 +195,13 @@ so the same injection drives in-process tests and the real FUSE daemon.
   time is never constant.
 * The unit of atomicity is one FUSE request; the kernel may split a large
   `write(2)` into several.
-* There are no benchmark results yet; the recovery-cost measurements in
-  `bench/results/` are diagnostics. Numbers from the original coursework are
-  not reused, because they were measured on a different storage emulator.
+* Benchmarks ([docs/performance.md](docs/performance.md)) are warm-cache
+  measurements on one machine (in-process and through FUSE); no cold-cache
+  or physical-storage results are claimed. Numbers from the original
+  coursework are not reused, because they were measured on a different
+  storage emulator.
+* Every mutation still rewrites the full metadata snapshot, which dominates
+  write cost and write amplification for large namespaces and large files.
 
 ## Provenance
 

@@ -57,14 +57,22 @@ None of the course-provided material is in this repository:
   `bench/recovery_diag.c` are new. `tests/fs_test.c` grew from the coursework
   test into the failure-matrix and malformed-image suite described in
   [docs/reliability.md](docs/reliability.md).
+* **Milestone 3 engineering.** The module split of the file system, the
+  explicit on-disk format (`src/format.c`), sorted extent indexing, the DATA
+  cache (`src/cache.c`), their tests (`tests/format_test.c`,
+  `tests/extent_test.c`, `tests/cache_test.c`, `tests/image_test.py`,
+  `tests/interop.sh`) and the benchmarks in `bench/` were written after the
+  coursework. Benchmark results were measured on StratumFS itself; none of
+  the coursework's measurements are reused.
 * **Build and documentation.** The build system, the Docker environment and
   all documentation are new.
 
 ## Development tools
 
 AI coding tools were used both during the original coursework (which the
-course permitted) and during the later engineering extensions: the storage
-backend, tests, build system and documentation. Every change is reviewed by
+course permitted) and during the later engineering extensions, including
+Milestone 3: the storage backend, the file system's later structure, tests,
+benchmarks, build system and documentation. Every change is reviewed by
 the author before it is committed.
 
 ## Validation against course tests
