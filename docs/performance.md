@@ -1,0 +1,97 @@
+# Performance methodology and results
+
+This document describes how StratumFS performance is measured and compares
+revisions against the published Milestone 2 baseline (commit `05708c3`).
+Recovery-cost diagnostics are in
+[reliability.md](reliability.md#recovery-complexity).
+
+## Harness
+
+`bench/fsbench.c` is an **in-process, filesystem-level** benchmark. It calls
+one revision's own FUSE operation table (`create`, `read`, `write`,
+`truncate`, ...) directly, through a thin per-revision adapter
+(`bench/adapter.h`):
+
+* `bench/adapter_m2.c` for the single-file Milestone 2 implementation;
+* `bench/adapter_m3.c` for the modular Milestone 3 implementation.
+
+The workload code is identical for every revision. There is no kernel, no
+FUSE transport and no kernel page cache in front of the file system, so the
+extent-lookup and DATA-read paths are measured directly. These are
+**internal measurements, not end-to-end application performance.**
+
+`bench/compare.sh NAME=REV ...` exports each revision with `git archive`
+(nothing is checked out), copies the *current* harness over it, builds it
+with the same compiler and flags, and runs it in a fresh container:
+
+```sh
+make docker-image
+bench/compare.sh m2=05708c3 current=WORKTREE   # -> build/bench/results/*.json
+make bench BENCH_ARGS="-q"                     # quick run of this tree (Linux)
+```
+
+Every byte that a workload reads is checked against an in-memory model.
+
+## Metrics
+
+| Metric | Definition |
+|---|---|
+| logical bytes | bytes the workload asked to read or write |
+| op latency | wall time of one operation call (`CLOCK_MONOTONIC`); p50/p90/p99/max over the run |
+| seconds | sum of op latencies; harness work between calls (verification) is excluded |
+| throughput | logical bytes / seconds (MiB/s) |
+| device read calls | `pread(2)` calls issued by the strand device (`strand_stats_t.reads`). A whole-block read is two calls (header, then the rest). These are host system calls, which the host page cache may satisfy; they are **not** physical storage reads |
+| device bytes read | bytes returned by those calls |
+| read amplification | device bytes read / logical bytes read |
+| bytes appended | growth of the image file during the run (frames include device framing) |
+| write amplification | bytes appended / logical bytes written |
+| extent probes | extent-key comparisons in chunk lookups: counted by the revision's own code where it is instrumented, or, for Milestone 2, computed outside the timed region from its in-memory array for its linear scan (`extent_probes_source`: `modeled`) |
+
+## Workloads
+
+All seeds are fixed and recorded in each result's `params`. File data is a
+deterministic pattern. Requests are 128 KiB (FUSE's default `max_read` /
+`max_write`) unless stated. Chunks (DATA payloads) are 65,496 bytes.
+
+| Workload | Definition |
+|---|---|
+| `seq_write` | create one file, write 1 MiB and 16 MiB sequentially |
+| `seq_read` | after a remount, read the file sequentially |
+| `rand_read_aligned` | 4,000 × 4 KiB reads at 4 KiB-aligned offsets (seed 537) |
+| `rand_read_unaligned` | 4,000 reads of 1–16,384 bytes at arbitrary offsets (seed 538) |
+| `rand_overwrite` | 300 × 4 KiB overwrites at aligned offsets (seed 539); one transaction each |
+| `frag_random_read` | sparse file with E allocated chunks at even indices (holes between), E = 10 … 100,000; 2,000 × 4 KiB reads uniformly over the file |
+| `frag_boundary_read` | the same file; 2,000 × 8 KiB reads straddling a chunk boundary |
+| `frag_write_into_hole` / `frag_write_replace` | 50 (20 for E = 100,000) whole-chunk writes into a hole (insertion) or onto an allocated chunk (replacement) |
+| `ws_random_read` | dense 1,024-chunk (64 MiB) file of distinct DATA blocks; 2,000 warm-up reads, then 4,000 × 4 KiB random reads within the first W chunks, W = 64 (4 MiB), 256 (16 MiB), 1,024 (64 MiB) |
+| `seq_scan_second_pass` | two sequential scans of the 64 MiB file; the second is measured |
+| `hot_cold_mix` | 90 % of reads within 32 hot chunks, 10 % uniform over the file |
+| `rmw_overwrite_hot` | 200 × 4 KiB overwrites within 16 chunks (each reads the old chunk) |
+| `create`, `rename`, `truncate`, `utimens`, `unlink`, `mkdir`, `rmdir` | 1,000 operations each in one directory |
+| `mount_files` / `mount_extents` | 7 mounts of an image holding 100 … 50,000 empty files, or one file of 1,000 / 100,000 extents |
+
+The fragmented, working-set and mount images are built by **fixtures**
+(`ba_fixture_sparse`, `ba_fixture_files`), which publish a large state with
+a single commit through the revision's own serializer. Building them one
+transaction at a time would rewrite the full snapshot per operation. Results
+on fixtures measure access to the state, not its construction.
+
+## Experimental conditions
+
+| Condition | Value |
+|---|---|
+| Host | Apple Silicon MacBook Air, Docker Desktop (10 CPUs, 7.7 GiB VM memory) |
+| Kernel | `7.0.14-linuxkit` (Docker Desktop VM), native arm64 |
+| Image | `stratumfs-dev` (Debian 12.15), gcc 12.2.0, libfuse 3.14.0 |
+| Flags | `-std=c11 -O2 -g -D_FILE_OFFSET_BITS=64` |
+| Image location | container `/tmp` (overlay file system on the VM disk) |
+| Durability | default (no `--sync`); no fsync in any workload |
+| Page cache | **warm and not controlled.** The image is read through the VM's page cache, which Docker Desktop does not let us drop reliably. No cold-cache result is claimed |
+| Repetitions | 5 per workload; tables report the median of the per-repetition values, with the min–max range |
+
+Emulated amd64 timings are not reported: QEMU emulation dominates them.
+
+## Milestone 2 baseline
+
+Raw results: `bench/results/m2_baseline_aarch64.json` (5 repetitions).
+Comparisons with later revisions are added below as they are measured.

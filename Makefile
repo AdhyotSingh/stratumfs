@@ -30,7 +30,7 @@ export ASAN_OPTIONS  ?= detect_leaks=1:halt_on_error=1:abort_on_error=0:exitcode
 export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
 
 .PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan \
-        integration integration-asan integration-ubsan crash-campaign diag-recovery check check-fuse \
+        integration integration-asan integration-ubsan crash-campaign diag-recovery bench check check-fuse \
         docker-image docker-build docker-test docker-check docker-shell FORCE
 
 all: $(BUILD)/stratumfs
@@ -41,6 +41,7 @@ help:
 	@echo 'FUSE (Linux): integration, integration-asan, integration-ubsan,'
 	@echo '              crash-campaign SEEDS="1 2 3" ROUNDS=100, check-fuse (all of these)'
 	@echo 'Diagnostics:  diag-recovery (recovery-cost measurements; not a benchmark)'
+	@echo 'Benchmarks:   bench [BENCH_ARGS="-q"] (in-process); bench/compare.sh m2=05708c3 new=WORKTREE'
 	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell'
 	@echo 'See docs/reliability.md#regression-workflow.'
 
@@ -109,6 +110,15 @@ crash-campaign: all
 
 diag-recovery: $(BUILD)/recovery_diag
 	$(BUILD)/recovery_diag
+
+# In-process comparative benchmark (bench/fsbench.c) of this tree; see
+# docs/performance.md. bench/compare.sh runs it against other revisions.
+BENCH_ADAPTER := bench/adapter_m2.c
+$(BUILD)/fsbench: bench/fsbench.c bench/adapter.h $(BENCH_ADAPTER) tests/check.h $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -Isrc -Ibench -DBENCH_REV='"tree"' -DBENCH_CFLAGS='"$(CFLAGS)"' \
+	    -o $@ bench/fsbench.c $(BENCH_ADAPTER) device/strand.c $(FUSE_LIBS)
+bench: $(BUILD)/fsbench
+	$(BUILD)/fsbench $(BENCH_ARGS)
 
 # Everything that does not need FUSE, then everything that does.
 check:
