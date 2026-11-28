@@ -1,0 +1,57 @@
+# The full seeded crash campaigns through the real kernel, on demand: seeds
+# 101, 202 and 303 with and without a 16 MiB DATA cache, and seed 404 against
+# an AddressSanitizer daemon, on native amd64 and arm64 runners. Fails if
+# the runner does not permit FUSE mounts.
+name: Crash campaigns
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds per seed (1-1000)
+        required: true
+        default: "100"
+
+permissions:
+  contents: read
+
+jobs:
+  campaign:
+    name: campaigns (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      ROUNDS: ${{ inputs.rounds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate input
+        run: |
+          case "$ROUNDS" in ''|*[!0-9]*) echo "::error::rounds must be a number"; exit 1 ;; esac
+          [ "$ROUNDS" -ge 1 ] && [ "$ROUNDS" -le 1000 ] || { echo "::error::rounds must be 1-1000"; exit 1; }
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make pkg-config libfuse3-dev fuse3 python3
+      - name: FUSE capability probe
+        run: |
+          if [ ! -c /dev/fuse ] || ! command -v fusermount3 >/dev/null; then
+            echo "::error::this runner does not provide /dev/fuse and fusermount3"
+            exit 1
+          fi
+      - name: Seeds 101, 202, 303
+        run: make WERROR=1 crash-campaign SEEDS="101 202 303" ROUNDS="$ROUNDS"
+      - name: Seeds 101, 202, 303 with a 16 MiB DATA cache
+        run: make WERROR=1 crash-campaign-cache SEEDS="101 202 303" ROUNDS="$ROUNDS"
+      - name: Seed 404, ASan daemon, with and without the cache
+        run: |
+          make WERROR=1 asan
+          python3 tests/integration_test.py --binary build/asan/stratumfs --sanitized --campaign --seeds 404 --rounds "$ROUNDS"
+          python3 tests/integration_test.py --binary build/asan/stratumfs --sanitized --campaign --seeds 404 --rounds "$ROUNDS" --daemon-args="--cache-mib 16"

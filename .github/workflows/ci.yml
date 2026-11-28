@@ -1,0 +1,93 @@
+# Builds and tests on native GitHub-hosted Linux runners, amd64 and arm64.
+#
+#   unit  make check: -Werror debug, -DNDEBUG, AddressSanitizer (with leak
+#         detection) and UndefinedBehaviorSanitizer builds of every unit
+#         suite (device, file system uncached and cached, format, extents,
+#         cache). Needs no special privileges.
+#   fuse  real-kernel FUSE integration tests and a bounded crash campaign.
+#         The first step checks that the runner permits FUSE; if it does
+#         not, the job FAILS (it never reports skipped tests as passed), and
+#         the suite can be run locally: make docker-check.
+#
+# The full 100-round campaigns are in campaigns.yml (manual).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: make check (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make pkg-config libfuse3-dev fuse3 python3
+      - name: Toolchain
+        run: |
+          uname -m
+          gcc --version | head -n 1
+          pkg-config --modversion fuse3
+      - name: make check
+        run: make check
+
+  fuse:
+    name: FUSE integration (${{ matrix.arch }})
+    needs: unit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make pkg-config libfuse3-dev fuse3 python3
+      - name: FUSE capability probe
+        run: |
+          if [ ! -c /dev/fuse ] || ! command -v fusermount3 >/dev/null; then
+            echo "::error::this runner does not provide /dev/fuse and fusermount3; run 'make docker-check' locally"
+            exit 1
+          fi
+          ls -l /dev/fuse "$(command -v fusermount3)"
+      # integration_test.py exits 0 (all passed), 1 (a test failed) or
+      # 2 (FUSE unusable: BLOCKED, nothing reported as passed); any nonzero
+      # status fails the step.
+      - name: Integration tests
+        run: make WERROR=1 integration
+      - name: Integration tests, ASan daemon
+        run: make WERROR=1 integration-asan
+      - name: Integration tests, UBSan daemon
+        run: make WERROR=1 integration-ubsan
+      - name: Integration tests with a 16 MiB DATA cache
+        run: make WERROR=1 integration-cache
+      - name: Bounded crash campaign (seeds 1 and 2, 25 rounds each)
+        run: make WERROR=1 crash-campaign SEEDS="1 2" ROUNDS=25
