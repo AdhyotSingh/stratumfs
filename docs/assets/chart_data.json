@@ -1,0 +1,322 @@
+{
+ "cache_working_set.svg": {
+  "source": "bench/results/m3_comparison_aarch64.json (m34, ws_random_read)",
+  "values": {
+   "16 MiB cache/1024 chunks": {
+    "hit_ratio": 0.26152398871119475,
+    "max": 242.625,
+    "min": 240.042,
+    "p50_median": 241.833
+   },
+   "16 MiB cache/256 chunks": {
+    "hit_ratio": 1.0,
+    "max": 3.042,
+    "min": 2.875,
+    "p50_median": 2.917
+   },
+   "16 MiB cache/64 chunks": {
+    "hit_ratio": 1.0,
+    "max": 2.833,
+    "min": 2.75,
+    "p50_median": 2.75
+   },
+   "64 MiB cache/1024 chunks": {
+    "hit_ratio": 0.9727187206020697,
+    "max": 4.625,
+    "min": 3.833,
+    "p50_median": 4.208
+   },
+   "64 MiB cache/256 chunks": {
+    "hit_ratio": 1.0,
+    "max": 3.042,
+    "min": 2.833,
+    "p50_median": 3.0
+   },
+   "64 MiB cache/64 chunks": {
+    "hit_ratio": 1.0,
+    "max": 2.791,
+    "min": 2.75,
+    "p50_median": 2.75
+   },
+   "cache off/1024 chunks": {
+    "hit_ratio": null,
+    "max": 243.25,
+    "min": 237.541,
+    "p50_median": 237.833
+   },
+   "cache off/256 chunks": {
+    "hit_ratio": null,
+    "max": 238.125,
+    "min": 233.167,
+    "p50_median": 233.666
+   },
+   "cache off/64 chunks": {
+    "hit_ratio": null,
+    "max": 231.667,
+    "min": 230.208,
+    "p50_median": 230.458
+   }
+  }
+ },
+ "extent_comparisons.svg": {
+  "source": "bench/results/m3_comparison_aarch64.json (frag_random_read)",
+  "values": {
+   "m2/E=10": {
+    "comparisons_per_lookup": 7.740845070422536,
+    "source": "modeled"
+   },
+   "m2/E=100": {
+    "comparisons_per_lookup": 76.45310312645823,
+    "source": "modeled"
+   },
+   "m2/E=1000": {
+    "comparisons_per_lookup": 753.8506341005167,
+    "source": "modeled"
+   },
+   "m2/E=10000": {
+    "comparisons_per_lookup": 7528.436160298229,
+    "source": "modeled"
+   },
+   "m2/E=100000": {
+    "comparisons_per_lookup": 73646.3599045346,
+    "source": "modeled"
+   },
+   "m34/E=10": {
+    "comparisons_per_lookup": 4.504694835680751,
+    "source": "instrumented"
+   },
+   "m34/E=100": {
+    "comparisons_per_lookup": 7.725151656556229,
+    "source": "instrumented"
+   },
+   "m34/E=1000": {
+    "comparisons_per_lookup": 10.976514795678723,
+    "source": "instrumented"
+   },
+   "m34/E=10000": {
+    "comparisons_per_lookup": 14.353681267474371,
+    "source": "instrumented"
+   },
+   "m34/E=100000": {
+    "comparisons_per_lookup": 17.6854415274463,
+    "source": "instrumented"
+   }
+  }
+ },
+ "fuse_random_read.svg": {
+  "source": "bench/results/fuse_m3_aarch64.json",
+  "values": {
+   "m2/dropped-cache": {
+    "max": 324.43700001749676,
+    "median": 318.7499996784027,
+    "min": 316.1250006087357
+   },
+   "m2/kernel-cache": {
+    "max": 316.5414996146865,
+    "median": 315.1670002807805,
+    "min": 313.9165005450195
+   },
+   "m3-cache64/dropped-cache": {
+    "max": 79.95800024218624,
+    "median": 79.12499995654798,
+    "min": 78.62500024202745
+   },
+   "m3-cache64/kernel-cache": {
+    "max": 83.0835001579544,
+    "median": 80.20900031624478,
+    "min": 78.66699979786063
+   },
+   "m3/dropped-cache": {
+    "max": 321.62499974219827,
+    "median": 315.3749994453392,
+    "min": 314.47950004803715
+   },
+   "m3/kernel-cache": {
+    "max": 318.2289997312182,
+    "median": 313.3749996777624,
+    "min": 312.4169998045545
+   }
+  }
+ },
+ "metadata_scaling.svg": {
+  "source": "bench/results/scale_aarch64.json (scale_create)",
+  "values": {
+   "m2/100": {
+    "create_p50_ms": 0.0885,
+    "kB_appended_per_create": 18.306
+   },
+   "m2/1000": {
+    "create_p50_ms": 0.457625,
+    "kB_appended_per_create": 99.386
+   },
+   "m2/10000": {
+    "create_p50_ms": 4.184709,
+    "kB_appended_per_create": 910.3512
+   },
+   "m3/100": {
+    "create_p50_ms": 0.08595900000000001,
+    "kB_appended_per_create": 18.306
+   },
+   "m3/1000": {
+    "create_p50_ms": 0.450791,
+    "kB_appended_per_create": 99.386
+   },
+   "m3/10000": {
+    "create_p50_ms": 4.094166,
+    "kB_appended_per_create": 910.3512
+   }
+  }
+ },
+ "recovery_garbage.svg": {
+  "source": "bench/results/recovery_diag_m3_aarch64.json (garbage*)",
+  "values": {
+   "garbage": {
+    "64": {
+     "bytes_read": 4176,
+     "discovery_ms": 0.0073,
+     "reads": 3
+    },
+    "4096": {
+     "bytes_read": 12368,
+     "discovery_ms": 0.0092,
+     "reads": 4
+    },
+    "65536": {
+     "bytes_read": 127056,
+     "discovery_ms": 0.0586,
+     "reads": 7
+    },
+    "1048576": {
+     "bytes_read": 1125560,
+     "discovery_ms": 0.6996,
+     "reads": 12
+    },
+    "8388608": {
+     "bytes_read": 8465592,
+     "discovery_ms": 6.106,
+     "reads": 40
+    },
+    "33554432": {
+     "bytes_read": 33631416,
+     "discovery_ms": 26.3803,
+     "reads": 136
+    }
+   },
+   "garbage-adv": {
+    "64": {
+     "bytes_read": 8272,
+     "discovery_ms": 0.01,
+     "reads": 4
+    },
+    "4096": {
+     "bytes_read": 85208,
+     "discovery_ms": 0.0598,
+     "reads": 5
+    },
+    "65536": {
+     "bytes_read": 285024,
+     "discovery_ms": 0.778,
+     "reads": 6
+    },
+    "1048576": {
+     "bytes_read": 2105424,
+     "discovery_ms": 12.2614,
+     "reads": 12
+    },
+    "8388608": {
+     "bytes_read": 16785488,
+     "discovery_ms": 99.0575,
+     "reads": 68
+    },
+    "33554432": {
+     "bytes_read": 67194072,
+     "discovery_ms": 402.9812,
+     "reads": 261
+    }
+   },
+   "garbage-forged": {
+    "1048576": {
+     "bytes_read": 1577360,
+     "discovery_ms": 3.5046999999999997,
+     "reads": 23
+    },
+    "8388608": {
+     "bytes_read": 12589648,
+     "discovery_ms": 27.8935,
+     "reads": 163
+    },
+    "33554432": {
+     "bytes_read": 50739360,
+     "discovery_ms": 114.5008,
+     "reads": 648
+    }
+   }
+  }
+ },
+ "recovery_history.svg": {
+  "source": "bench/results/recovery_diag_m3_aarch64.json (history)",
+  "values": {
+   "0": {
+    "discovery_reads": 3,
+    "discovery_us": 5.2,
+    "image_bytes": 76968,
+    "reconstruction_us": 52.6,
+    "root_lookup_reads": 2
+   },
+   "1000": {
+    "discovery_reads": 3,
+    "discovery_us": 7.2,
+    "image_bytes": 11796728,
+    "reconstruction_us": 53.5,
+    "root_lookup_reads": 2
+   },
+   "5000": {
+    "discovery_reads": 3,
+    "discovery_us": 5.2,
+    "image_bytes": 58675768,
+    "reconstruction_us": 52.6,
+    "root_lookup_reads": 2
+   },
+   "20000": {
+    "discovery_reads": 3,
+    "discovery_us": 5.1,
+    "image_bytes": 234472168,
+    "reconstruction_us": 52.4,
+    "root_lookup_reads": 2
+   }
+  }
+ },
+ "write_amplification.svg": {
+  "source": "m3_comparison_aarch64.json (m34), measure_m3_aarch64.json",
+  "values": {
+   "4 KiB overwrite in a hot 16-chunk region": {
+    "amplification": 20.8142,
+    "kind": "in process"
+   },
+   "4 KiB overwrite through FUSE, 0% write faults": {
+    "amplification": 16.098,
+    "kind": "through FUSE"
+   },
+   "4 KiB overwrite through FUSE, 40% write faults": {
+    "amplification": 21.379,
+    "kind": "through FUSE"
+   },
+   "4 KiB random overwrite, 16 MiB file": {
+    "amplification": 18.3251,
+    "kind": "in process"
+   },
+   "sequential 16 MiB write, 128 KiB requests": {
+    "amplification": 1.5194,
+    "kind": "in process"
+   },
+   "whole-chunk write, 10-extent file": {
+    "amplification": 1.0114,
+    "kind": "in process"
+   },
+   "whole-chunk write, 100,000-extent file": {
+    "amplification": 25.4696,
+    "kind": "in process"
+   }
+  }
+ }
+}

@@ -32,7 +32,7 @@ export ASAN_OPTIONS  ?= detect_leaks=1:halt_on_error=1:abort_on_error=0:exitcode
 export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
 
 .PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan \
-        integration integration-asan integration-ubsan crash-campaign integration-cache integration-cache-asan crash-campaign-cache diag-recovery bench bench-extent check check-fuse \
+        integration integration-asan integration-ubsan crash-campaign integration-cache integration-cache-asan crash-campaign-cache diag-recovery bench bench-extent charts docker-charts check check-fuse \
         docker-image docker-build docker-test docker-check docker-shell docker-interop FORCE
 
 all: $(BUILD)/stratumfs
@@ -45,6 +45,7 @@ help:
 	@echo '              crash-campaign-cache (with --cache-mib 16), check-fuse (all of these)'
 	@echo 'Diagnostics:  diag-recovery (recovery-cost measurements; not a benchmark)'
 	@echo 'Benchmarks:   bench [BENCH_ARGS="-q"] (in-process); bench/compare.sh m2=05708c3 new=WORKTREE'
+	@echo 'Charts:       charts (needs matplotlib) or docker-charts'
 	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell,'
 	@echo '              docker-interop (arm64/amd64 and Milestone 2 image interoperability)'
 	@echo 'See docs/reliability.md#regression-workflow.'
@@ -156,6 +157,13 @@ bench: $(BUILD)/fsbench
 	$(BUILD)/fsbench $(BENCH_ARGS)
 bench-extent: $(BUILD)/extent_bench
 	$(BUILD)/extent_bench $(BENCH_OUT)
+# Charts in docs/assets/ from bench/results/ (needs matplotlib; see
+# bench/requirements-plot.txt). docker-charts runs it in a pinned container.
+charts:
+	$(PYTHON) bench/plot_results.py
+docker-charts:
+	docker run --rm -v "$(CURDIR)":/src -w /src python:3.12-slim sh -c \
+	    'pip install -q --root-user-action=ignore -r bench/requirements-plot.txt && python3 bench/plot_results.py'
 
 # Everything that does not need FUSE, then everything that does.
 check:
