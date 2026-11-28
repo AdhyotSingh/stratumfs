@@ -1,8 +1,8 @@
 # StratumFS architecture
 
 How the source is organized, who owns what, and where each guarantee is
-implemented. The on-disk format and the commit protocol are in
-[design.md](design.md).
+implemented. The on-disk format is in [format.md](format.md) and the
+commit protocol in [design.md](design.md).
 
 ## Modules
 
@@ -10,10 +10,11 @@ implemented. The on-disk format and the commit protocol are in
 |---|---|---|
 | `device/strand.[ch]` | Append-only block device in a regular file: framing, checksums, newest-block discovery, append reconciliation, poisoning, fault injection. Knows nothing about the file system | — |
 | `src/fs.h` | Shared types (`Header`, `Extent`, `Node`, `State`, `Txn`) and constants | strand.h |
-| `src/store.[ch]` | Typed block access to one open device (`Store`): append with the bounded retry budget, block reads with header checks, DATA reads, sync. Reports poisoning; never acts on it | fs.h, strand |
+| `src/format.[ch]` | The persistent encoding: little-endian fields, block headers and the format version, snapshot streams with field-level validation ([format.md](format.md)) | fs.h |
+| `src/store.[ch]` | Typed block access to one open device (`Store`): append with the bounded retry budget, block reads with header checks, DATA reads, sync. Reports poisoning; never acts on it | format, strand |
 | `src/extent.[ch]` | One file's chunk-index → DATA-block map: lookup, insert/replace, truncate. In memory only | fs.h |
 | `src/namespace.[ch]` | Nodes and paths (lookup, parent checks, link counts, directory listing), file data (chunk reads, read-modify-write), and every namespace mutation applied to a transaction's candidate state | store, extent |
-| `src/snapshot.[ch]` | Snapshot encoding and decoding, META page chains, recovery of the committed state from the device, field and semantic validation | store, namespace |
+| `src/snapshot.[ch]` | META page chains, recovery of the committed state from the device (`snapshot_read_stream`), decoding through `format` plus semantic validation | format, store, namespace |
 | `src/transaction.[ch]` | The file system instance: the live state, the authoritative root, transaction begin/finish, **publication**, `--sync` barriers, degraded mode, application `fsync`, mount/format/unmount | store, namespace, snapshot |
 | `src/fuse_ops.[ch]` | Kernel-facing callbacks: argument checks, one transaction per mutating request, errno results | namespace, transaction |
 | `src/main.c` | Command line, startup diagnostics, FUSE startup and shutdown | fuse_ops, transaction |
@@ -30,6 +31,8 @@ flowchart TD
     transaction --> store
     snapshot --> namespace
     snapshot --> store
+    snapshot --> format
+    store --> format
     namespace --> extent
     namespace --> store
     store --> strand[device/strand]
@@ -104,7 +107,7 @@ mutation, and reads continue from the live state.
 | Function | Contract |
 |---|---|
 | `store_append(type, root, next, payload, size, &addr)` | One block; at most 32 attempts, retrying only a definite `EIO`; returns `-EIO` once the device is poisoned |
-| `store_read(off, buf, &hdr)` | Any StratumFS block; `-EIO` unless the frame verifies and the header is valid |
+| `store_read(off, buf, &hdr)` | Any StratumFS block; `-EIO` unless the frame verifies and the header is valid; `-ENOTSUP` for a block of another format version |
 | `store_read_data(off, out)` | A DATA block of exactly one chunk |
 | `store_last`, `store_sync`, `store_poisoned`, `store_stats` | Thin wrappers over the device |
 

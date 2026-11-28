@@ -24,9 +24,10 @@
  *                      lookup (instrumented) or computed from its array
  *                      layout for its known lookup loop ("modeled")
  *
- * Usage: fsbench [-o out.json] [-r reps] [-c cache-mib-list] [-q]
+ * Usage: fsbench [-o out.json] [-r reps] [-c cache-mib-list] [-w groups] [-q]
  *   -c "0,16,64"  cache capacities for the cache-sensitive workloads
  *                 (values > 0 are skipped for revisions without a cache)
+ *   -w "file,frag" only these workload groups: file, frag, ws, meta, mount
  *   -q            quick smoke run with small sizes
  */
 #define _POSIX_C_SOURCE 200809L
@@ -56,6 +57,14 @@ static int first_run = 1, quick;
 static unsigned reps = 5;
 static uint64_t caches[8] = {0};
 static unsigned ncaches = 1;
+static const char *groups = "file,frag,ws,meta,mount";
+static int group(const char *g)
+{
+    size_t n = strlen(g);
+    for (const char *p = groups; (p = strstr(p, g)); p += n)
+        if ((p == groups || p[-1] == ',') && (p[n] == ',' || !p[n])) return 1;
+    return 0;
+}
 
 /* ---- deterministic data and randomness ---- */
 
@@ -523,15 +532,16 @@ int main(int argc, char **argv)
 {
     const char *out = NULL;
     int c;
-    while ((c = getopt(argc, argv, "o:r:c:q")) != -1) {
+    while ((c = getopt(argc, argv, "o:r:c:w:q")) != -1) {
         if (c == 'o') out = optarg;
+        else if (c == 'w') groups = optarg;
         else if (c == 'r') reps = (unsigned)strtoul(optarg, NULL, 10);
         else if (c == 'q') quick = 1;
         else if (c == 'c') {
             ncaches = 0;
             for (char *s = strtok(optarg, ","); s && ncaches < 8; s = strtok(NULL, ","))
                 caches[ncaches++] = strtoull(s, NULL, 10);
-        } else { fprintf(stderr, "usage: fsbench [-o out.json] [-r reps] [-c 0,16,64] [-q]\n"); return 2; }
+        } else { fprintf(stderr, "usage: fsbench [-o out.json] [-r reps] [-c 0,16,64] [-w groups] [-q]\n"); return 2; }
     }
     if (!reps) reps = 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -547,25 +557,25 @@ int main(int argc, char **argv)
         CHECK(json);
         fprintf(json, "{\"environment\": {\"adapter\": \"%s\", \"revision\": \"%s\", \"machine\": \"%s\", "
                 "\"kernel\": \"%s\", \"compiler\": \"%s\", \"cflags\": \"%s\", \"payload\": %" PRIu64 ", "
-                "\"reps\": %u, \"quick\": %d, \"host_page_cache\": \"warm (not controlled)\", "
+                "\"reps\": %u, \"quick\": %d, \"groups\": \"%s\", \"host_page_cache\": \"warm (not controlled)\", "
                 "\"transport\": \"in-process calls of the FUSE operation table; no kernel\"},\n  \"runs\": [\n",
-                ba_name(), BENCH_REV, u.machine, u.release, __VERSION__, BENCH_CFLAGS, P, reps, quick);
+                ba_name(), BENCH_REV, u.machine, u.release, __VERSION__, BENCH_CFLAGS, P, reps, quick, groups);
     }
     printf("fsbench: %s (%s), %s, %u reps%s\n", ba_name(), BENCH_REV, u.machine, reps, quick ? ", quick" : "");
     uint64_t sizes[] = {1u << 20, 16u << 20};
     for (unsigned rep = 0; rep < reps; rep++) {
-        for (int i = 0; i < 2; i++) if (!quick || !i) w_file(sizes[i], rep);
+        if (group("file")) for (int i = 0; i < 2; i++) if (!quick || !i) w_file(sizes[i], rep);
         uint64_t es[] = {10, 100, 1000, 10000, 100000};
-        for (int i = 0; i < 5; i++) if (!quick || es[i] <= 1000) w_fragmented(es[i], rep);
-        for (unsigned k = 0; k < ncaches; k++) {
+        if (group("frag")) for (int i = 0; i < 5; i++) if (!quick || es[i] <= 1000) w_fragmented(es[i], rep);
+        for (unsigned k = 0; group("ws") && k < ncaches; k++) {
             if (!cache_supported(caches[k])) {
                 if (!rep) printf("cache %" PRIu64 " MiB not supported by this revision; skipped\n", caches[k]);
                 continue;
             }
             w_working_set(caches[k], rep);
         }
-        w_metadata(rep);
-        w_mount(rep);
+        if (group("meta")) w_metadata(rep);
+        if (group("mount")) w_mount(rep);
     }
     ba_unmount();
     unlink(image);

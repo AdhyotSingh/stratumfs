@@ -9,6 +9,7 @@
  * only test-specific hook). Assertions use CHECK (tests/check.h), which is
  * active in every build configuration. */
 #include "fs.h"
+#include "format.h"
 #include "fuse_ops.h"
 #include "namespace.h"
 #include "snapshot.h"
@@ -459,14 +460,22 @@ static void sync_semantics_test(void)
 
 /* ---- malformed snapshots ---- */
 
-static void put64s(Stream *b, uint64_t v) { CHECK(stream_put(b, &v, sizeof v) == 0); }
+/* Snapshot fixtures are written field by field in the persistent
+ * little-endian encoding (docs/format.md). */
+static void put64s(Stream *b, uint64_t v)
+{
+    unsigned char x[8];
+    fmt_put64(x, v);
+    CHECK(stream_put(b, x, sizeof x) == 0);
+}
+static void put_fields(Stream *b, const uint64_t *f, size_t n) { for (size_t i = 0; i < n; i++) put64s(b, f[i]); }
 static void node(Stream *b, uint64_t ino, uint64_t mode, uint64_t size, const char *path,
                  const Extent *ext, uint64_t count, uint64_t nsec, uint64_t reserved)
 {
     uint64_t f[10] = {ino, mode, size, 1, nsec, 1, 0, strlen(path), count, reserved};
-    CHECK(stream_put(b, f, sizeof f) == 0);
+    put_fields(b, f, 10);
     CHECK(stream_put(b, path, strlen(path)) == 0);
-    if (count) CHECK(stream_put(b, ext, count * sizeof *ext) == 0);
+    for (uint64_t k = 0; k < count; k++) { put64s(b, ext[k].index); put64s(b, ext[k].address); }
 }
 /* Publish an arbitrary snapshot stream as META pages plus COMMIT. */
 static void publish(Stream *b, int commit_payload)
@@ -508,12 +517,13 @@ static void malformed_case(int m)
     switch (m) {
     case M_PATHLEN_HUGE: {
         uint64_t f[10] = {2, S_IFREG | 0644, 0, 0, 0, 0, 0, UINT64_C(1) << 40, 0, 0};
-        CHECK(stream_put(&b, f, sizeof f) == 0);
+        put_fields(&b, f, 10);
         break;
     }
     case M_EXTCOUNT_HUGE: {
         uint64_t f[10] = {2, S_IFREG | 0644, PAYLOAD, 0, 0, 0, 0, 2, UINT64_MAX / 16, 0};
-        CHECK(stream_put(&b, f, sizeof f) == 0 && stream_put(&b, "/f", 2) == 0);
+        put_fields(&b, f, 10);
+        CHECK(stream_put(&b, "/f", 2) == 0);
         break;
     }
     case M_DUP_PATH: node(&b, 2, S_IFDIR | 0755, 0, "/", NULL, 0, 0, 0); break;
@@ -534,7 +544,8 @@ static void malformed_case(int m)
     case M_PATH_DOTDOT: node(&b, 2, S_IFDIR | 0755, 0, "/..", NULL, 0, 0, 0); break;
     case M_PATH_NUL: {
         uint64_t f[10] = {2, S_IFREG | 0644, 0, 0, 0, 0, 0, 3, 0, 0};
-        CHECK(stream_put(&b, f, sizeof f) == 0 && stream_put(&b, "/a\0", 3) == 0);
+        put_fields(&b, f, 10);
+        CHECK(stream_put(&b, "/a\0", 3) == 0);
         break;
     }
     case M_TRAILING: node(&b, 2, S_IFREG | 0644, 10, "/f", &e1, 1, 0, 0); put64s(&b, 0); break;

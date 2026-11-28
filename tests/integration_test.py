@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 
 MOUNT_DEADLINE = 15.0
 UNMOUNT_DEADLINE = 15.0
@@ -786,6 +787,66 @@ def t_reachable_corruption(ctx):
     expect('cannot recover file system state' in open(ctx.log_path).read(), 'diagnostic')
 
 
+def append_frame(image, payload):
+    """Append a valid strand frame (docs/device.md) holding payload after the
+    newest frame, as the device itself would."""
+    data = open(image, 'rb').read()
+    salt = data[24:32]
+    last, _ = newest_frame(image)
+    seq = struct.unpack_from('<Q', data, last + 8)[0]
+    off = len(data)
+    hdr = struct.pack('<IIQQI', 0x4B4C4253, len(payload), seq + 1, last,
+                      zlib.crc32(payload, zlib.crc32(salt)))
+    hdr += struct.pack('<I', zlib.crc32(hdr, zlib.crc32(salt + struct.pack('<Q', off))))
+    body = hdr + payload
+    body += bytes(-len(body) % 8)
+    body += struct.pack('<II', len(body) + 8, 0x444E4553)
+    with open(image, 'ab') as f:
+        f.write(body)
+
+
+def t_unsupported_format(ctx):
+    """A newest COMMIT of another StratumFS format version is refused with a
+    diagnostic, also with the override, and the image is left unchanged. A
+    version-1 copy of the same COMMIT (the control) mounts."""
+    initialized(ctx, lambda: write_file(ctx.path('kept'), b'kept'))
+    off, size = newest_frame(ctx.image)
+    commit = open(ctx.image, 'rb').read()[off + 32:off + 32 + 40]
+    expect(commit[:8] == b'STRATFS1' and struct.unpack_from('<Q', commit, 8)[0] == 3, 'newest block is a COMMIT')
+    pristine = open(ctx.image, 'rb').read()
+    for version in (b'2', b'0', b'\xff'):
+        with open(ctx.image, 'wb') as f:
+            f.write(pristine)
+        append_frame(ctx.image, commit[:7] + version + commit[8:])
+        before = open(ctx.image, 'rb').read()
+        for args in ([], ['--discard-corrupt-tail']):
+            d = Daemon(ctx, args=args).start(expect_mount=False)
+            expect(d.wait_exit() == 1 and not os.path.ismount(ctx.mnt), f'version {version} refused {args}')
+            expect(open(ctx.image, 'rb').read() == before, 'image unchanged by the refused mount')
+        expect('format version that this build does not support' in open(ctx.log_path).read(), 'diagnostic')
+    with open(ctx.image, 'wb') as f:
+        f.write(pristine)
+    append_frame(ctx.image, commit)                   # control: version 1
+    d = ctx.mount()
+    expect(read_file(ctx.path('kept')) == b'kept', 'control frame mounts')
+    expect(d.stop() == 0, 'unmount')
+
+
+def t_pre_epoch_utime(ctx):
+    """Times before 1970 cannot be stored: utime fails with EINVAL, nothing
+    changes, and the image still mounts (Milestone 2 published such a time
+    and could then no longer mount the image)."""
+    d = ctx.mount()
+    write_file(ctx.path('f'), b'x')
+    os.utime(ctx.path('f'), ns=(5 * 10**9, 5 * 10**9))
+    expect_errno(errno.EINVAL, lambda: os.utime(ctx.path('f'), ns=(-10**9, -10**9)))
+    expect(os.stat(ctx.path('f')).st_mtime_ns == 5 * 10**9, 'mtime unchanged')
+    expect(d.stop() == 0, 'unmount')
+    d = ctx.mount()
+    expect(os.stat(ctx.path('f')).st_mtime_ns == 5 * 10**9, 'remount after a refused utime')
+    expect(d.stop() == 0, 'unmount')
+
+
 def t_startup_errors(ctx):
     initialized(ctx)
     first = ctx.mount()
@@ -811,7 +872,7 @@ TESTS = [t_namespace_basic, t_namespace_errors, t_rename_recursive, t_rename_rep
          t_rename_open_file, t_remount_cycles, t_heavy_faults, t_kill_mid_operations,
          t_persistent_eio, t_transient_eio, t_enospc, t_unverifiable_append, t_sync_failures,
          t_corrupt_tail_refused, t_startup_errors, t_create_sync_failure, t_app_fsync,
-         t_discard_override, t_reachable_corruption]
+         t_discard_override, t_reachable_corruption, t_unsupported_format, t_pre_epoch_utime]
 
 
 # ------------------------------------------------------- crash campaign

@@ -210,6 +210,7 @@ written completely also never overlap.
 | 10 | Superblock damaged | detected | mount refused (`EBADMSG` / `EINVAL`) | `superblock` |
 | 11 | Byte-exact copy of an old frame at the tail | tolerated | ignored (offset-bound checksum; links do not continue the chain) | `corruption-policy` |
 | 12 | A fully forged valid frame | out of scope | accepted as a block: CRC-32 is not authentication | `forged-frames` |
+| 13 | Newest block, its COMMIT or a snapshot page of another StratumFS format version | **unsupported** | mount refused with a diagnostic (also with the override); no fallback to an older snapshot; the image is not modified | `format_test` (unsupported versions), `t_unsupported_format` |
 
 **This is not comprehensive corruption detection.** Cases 8 and 9 cannot be
 resolved by the current format, which records nothing outside the tail
@@ -262,9 +263,16 @@ snapshot always reloads:
 
 * paths at most 4,095 bytes at create and at rename, including every
   renamed descendant (libfuse builds full paths without a `PATH_MAX` limit);
-* inode exhaustion returns `ENOSPC`.
+* inode exhaustion returns `ENOSPC`;
+* times before 1970 (negative seconds) are refused by `utimens` with
+  `EINVAL`, and the encoder refuses any unrepresentable value. Milestone 2
+  accepted such a time and published a snapshot that its own decoder
+  rejected, so the image could no longer be mounted (`t_pre_epoch_utime`
+  reproduces this against a Milestone 2 build).
 
-Tested in `limits_test` and in 27 malformed-snapshot cases.
+Tested in `limits_test`, in 27 malformed-snapshot cases, and in
+`tests/format_test.c` (golden vectors, every truncation, field boundaries,
+reserved flags, maximum sizes, unsupported versions).
 
 ## Recovery complexity
 
@@ -407,7 +415,7 @@ and E log E sorting terms.
 | 8 | Untrusted image contents are validated before use | device header and length checks; snapshot field checks before allocation; semantic validation; limits enforced at creation too | 27 malformed snapshots, 3,000 mutated images, forged frames, superblock cases, reachable corruption; under ASan and UBSan |
 | 9 | Detectable committed-state corruption is not silently ignored | tail classification, the overlap rule, checksummed reads, read-or-fail for damaged DATA | `corruption-policy`, `overlapping-forgeries`, `reachable_corruption_test`, `t_corrupt_tail_refused`, `t_reachable_corruption`; ambiguous cases 8–9 remain |
 | 10 | Handles and references stay consistent across failures | the reference is taken only after publication; `release` works in degraded mode | `handle_reference_test`, `t_create_sync_failure`, `t_open_after_unlink` |
-| 11 | Semantics hold across mount, failure and recovery | — | 23 integration tests; 4 × 100-round campaigns per architecture |
+| 11 | Semantics hold across mount, failure and recovery | — | 25 integration tests; 4 × 100-round campaigns per architecture |
 
 ## Regression workflow
 
@@ -416,13 +424,14 @@ the targets.
 
 | Command | What it runs |
 |---|---|
-| `make WERROR=1 all test` | Debug build with `-Werror`; device tests (14 groups) and filesystem tests (11 sections) |
+| `make WERROR=1 all test` | Debug build with `-Werror`; device tests (14 groups), filesystem tests (11 sections) and format tests (7 sections) |
 | `make test-release` | The same tests built with `-DNDEBUG`, in `build/release` |
 | `make test-asan` / `make test-ubsan` | Unit tests under AddressSanitizer (with LeakSanitizer) / UndefinedBehaviorSanitizer |
-| `make integration` | 23 real-kernel FUSE tests |
+| `make integration` | 25 real-kernel FUSE tests |
 | `make integration-asan` / `integration-ubsan` | The same against an instrumented daemon; a sanitizer report or exit status 86/87 fails the test |
 | `make crash-campaign SEEDS="..." ROUNDS=100` | Seeded, model-based randomized crash campaign through FUSE |
 | `make diag-recovery` | Recovery-cost diagnostics |
+| `tests/interop.sh` | Cross-architecture (arm64 ⇄ amd64) and Milestone 2 image interoperability, snapshot digests, the Milestone 2 encoder against the golden vector (Docker) |
 | `tests/image_test.py --old A --new B roundtrip` | Image interoperability between two binaries (e.g. a Milestone 2 build and this tree): A creates, B checks and extends, A checks |
 | `make check` / `make check-fuse` | All unit-level / all FUSE-level targets above |
 | `make docker-check [PLATFORM=linux/amd64]` | `check` and `check-fuse` in a fresh container copy |

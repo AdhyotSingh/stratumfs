@@ -19,7 +19,7 @@ FUSE_LIBS   = $(shell pkg-config fuse3 --libs)
 
 DEVICE  := device/strand.c device/strand.h
 # File system modules (docs/architecture.md); main.c is the daemon only.
-FS_SRCS := src/store.c src/extent.c src/namespace.c src/snapshot.c src/transaction.c src/fuse_ops.c
+FS_SRCS := src/format.c src/store.c src/extent.c src/namespace.c src/snapshot.c src/transaction.c src/fuse_ops.c
 FS      := $(FS_SRCS) $(wildcard src/*.h) $(DEVICE)
 # Unit tests are killed rather than allowed to hang.
 TIMEOUT := $(shell command -v timeout >/dev/null 2>&1 && echo "timeout --signal=KILL 900")
@@ -33,7 +33,7 @@ export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
 
 .PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan \
         integration integration-asan integration-ubsan crash-campaign diag-recovery bench check check-fuse \
-        docker-image docker-build docker-test docker-check docker-shell FORCE
+        docker-image docker-build docker-test docker-check docker-shell docker-interop FORCE
 
 all: $(BUILD)/stratumfs
 
@@ -44,7 +44,8 @@ help:
 	@echo '              crash-campaign SEEDS="1 2 3" ROUNDS=100, check-fuse (all of these)'
 	@echo 'Diagnostics:  diag-recovery (recovery-cost measurements; not a benchmark)'
 	@echo 'Benchmarks:   bench [BENCH_ARGS="-q"] (in-process); bench/compare.sh m2=05708c3 new=WORKTREE'
-	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell'
+	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell,'
+	@echo '              docker-interop (arm64/amd64 and Milestone 2 image interoperability)'
 	@echo 'See docs/reliability.md#regression-workflow.'
 
 $(BUILD):
@@ -68,9 +69,17 @@ $(BUILD)/strand_test: tests/strand_test.c tests/check.h $(DEVICE) $(BUILD)/.flag
 $(BUILD)/recovery_diag: bench/recovery_diag.c $(FS) $(BUILD)/.flags
 	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ bench/recovery_diag.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 
-test: $(BUILD)/strand_test $(BUILD)/fs_test
+$(BUILD)/format_test: tests/format_test.c tests/check.h $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/format_test.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
+
+# Prints the committed snapshot's digest (tests/interop.sh).
+$(BUILD)/snapshot_tool: tests/snapshot_tool.c $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/snapshot_tool.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
+
+test: $(BUILD)/strand_test $(BUILD)/fs_test $(BUILD)/format_test
 	$(TIMEOUT) $(BUILD)/strand_test
 	$(TIMEOUT) $(BUILD)/fs_test
+	$(TIMEOUT) $(BUILD)/format_test
 
 clean:
 	rm -rf build
@@ -87,11 +96,11 @@ release:
 test-release:
 	$(MAKE) $(RELEASE_FLAGS) all test
 asan:
-	$(MAKE) $(ASAN_FLAGS) all build/asan/strand_test build/asan/fs_test
+	$(MAKE) $(ASAN_FLAGS) all build/asan/strand_test build/asan/fs_test build/asan/format_test
 test-asan:
 	$(MAKE) $(ASAN_FLAGS) all test
 ubsan:
-	$(MAKE) $(UBSAN_FLAGS) all build/ubsan/strand_test build/ubsan/fs_test
+	$(MAKE) $(UBSAN_FLAGS) all build/ubsan/strand_test build/ubsan/fs_test build/ubsan/format_test
 test-ubsan:
 	$(MAKE) $(UBSAN_FLAGS) all test
 
@@ -156,3 +165,8 @@ docker-check: docker-image
 	$(DOCKER_RUN) $(DOCKER_FUSE) $(DIMG) $(IN_COPY) check check-fuse
 docker-shell: docker-image
 	$(DOCKER_RUN) -it $(DOCKER_FUSE) $(DIMG) bash
+# Cross-architecture and Milestone 2 image interoperability (both images).
+docker-interop:
+	$(MAKE) docker-image
+	$(MAKE) docker-image PLATFORM=linux/amd64
+	tests/interop.sh

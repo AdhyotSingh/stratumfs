@@ -44,9 +44,10 @@ flowchart LR
   3. *Metadata reconstruction.* This is proportional to the size of the
      live metadata snapshot (live files, path lengths, extents).
 
-Details: [docs/design.md](docs/design.md) (format, commit protocol, recovery
-argument) and [docs/device.md](docs/device.md) (device format, failure model,
-durability).
+Details: [docs/design.md](docs/design.md) (commit protocol, recovery
+argument), [docs/format.md](docs/format.md) (byte-level format, versioning,
+compatibility), [docs/architecture.md](docs/architecture.md) (modules) and
+[docs/device.md](docs/device.md) (device format, failure model, durability).
 
 ## Durability
 
@@ -137,10 +138,18 @@ All tests are independent of the original coursework's test suites.
   * application `fsync`;
   * 27 malformed snapshots and corruption of blocks reachable from a valid
     commit.
-* **Real kernel** (`tests/integration_test.py`): 23 FUSE tests through
+* **Format** (`tests/format_test.c`): golden byte vectors for headers and
+  snapshots, canonical round trips, every truncation, field boundaries,
+  reserved flags, maximum sizes, and refusal of other format versions
+  without modifying the image.
+* **Real kernel** (`tests/integration_test.py`): 25 FUSE tests through
   ordinary system calls (namespace, data, handles, persistence, injected
   failures, `fsync`, corrupt tails and the override, reachable corruption,
-  startup errors), with deadlines and a watchdog.
+  unsupported format versions, startup errors), with deadlines and a
+  watchdog.
+* **Interoperability** (`tests/interop.sh`): images move between arm64 and
+  amd64 and between Milestone 2 and current builds, with identical
+  snapshot bytes on both architectures.
   Plus a seeded, model-based **crash campaign**: random workloads, the daemon
   killed at a random append (or mid-append), and recovery checked against
   "every completed call, plus all or none of the interrupted one".

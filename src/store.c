@@ -1,10 +1,9 @@
 /* store.c - typed block access to one strand device (see store.h). */
 #include "fs.h"
 #include "store.h"
+#include "format.h"
 #include <errno.h>
 #include <string.h>
-
-#define MAGIC UINT64_C(0x3153465441525453) /* "STRATFS1" little-endian */
 
 int store_open(Store *st, const char *path, const strand_faults_t *faults, unsigned flags)
 {
@@ -27,11 +26,11 @@ int store_append(Store *st, uint64_t type, uint64_t root, uint64_t next,
                  const void *payload, size_t size, uint64_t *address)
 {
     unsigned char buf[STRAND_MAX_BLOCK_SIZE];
-    Header h = {MAGIC, type, root, next, size};
+    Header h = {0, type, root, next, size};
     if (size > PAYLOAD) return -EINVAL;
-    memcpy(buf, &h, sizeof h); if (size) memcpy(buf + sizeof h, payload, size);
+    fmt_encode_header(buf, &h); if (size) memcpy(buf + HEADER_SIZE, payload, size);
     for (unsigned attempt = 1;; attempt++) {
-        ssize_t off = strand_append(st->dev, buf, sizeof h + size);
+        ssize_t off = strand_append(st->dev, buf, HEADER_SIZE + size);
         if (off >= 0) { *address = (uint64_t)off; return 0; }
         int e = errno;
         /* The outcome is unknown; the caller must not build on it. */
@@ -44,9 +43,11 @@ int store_append(Store *st, uint64_t type, uint64_t root, uint64_t next,
 int store_read(Store *st, uint64_t off, unsigned char *buf, Header *h)
 {
     ssize_t size = strand_read(st->dev, off, buf, STRAND_MAX_BLOCK_SIZE);
-    if (size < (ssize_t)sizeof *h) return -EIO;
-    memcpy(h, buf, sizeof *h);
-    if (h->magic != MAGIC || h->used != (uint64_t)size - sizeof *h || h->used > PAYLOAD) return -EIO;
+    if (size < HEADER_SIZE) return -EIO;
+    unsigned char version;
+    int r = fmt_decode_header(buf, h, &version);
+    if (r) return r;
+    if (h->used != (uint64_t)size - HEADER_SIZE || h->used > PAYLOAD) return -EIO;
     return 0;
 }
 

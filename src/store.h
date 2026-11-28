@@ -36,7 +36,8 @@ int store_is_open(const Store *st);
 int store_append(Store *st, uint64_t type, uint64_t root, uint64_t next,
                  const void *payload, size_t size, uint64_t *address);
 /* Read the block at `off` into buf (STRAND_MAX_BLOCK_SIZE bytes) and decode
- * its header. -EIO for a missing, damaged or non-StratumFS block. */
+ * its header. -EIO for a missing, damaged or non-StratumFS block, -ENOTSUP
+ * for a StratumFS block of another format version (format.h). */
 int store_read(Store *st, uint64_t off, unsigned char *buf, Header *h);
 /* Read the DATA block at `off` and copy its PAYLOAD bytes to out. -EIO
  * unless it is a valid DATA block of exactly PAYLOAD bytes. */

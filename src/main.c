@@ -7,6 +7,7 @@
  * with a single COMMIT append. See docs/design.md and docs/architecture.md.
  */
 #include "fs.h"
+#include "format.h"
 #include "fuse_ops.h"
 #include "transaction.h"
 #include <errno.h>
@@ -43,6 +44,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: warning: discarded corrupt block at offset %llu and everything after it; "
                 "mounting the newest intact state\n", prog, (unsigned long long)store_discarded_tail(fs_store()));
     r = fs_load();
+    if (r == -ENOTSUP) {
+        fprintf(stderr, "%s: %s: the image was written in a StratumFS format version that this build "
+                "does not support (it reads format version %d). The image was not modified.\n",
+                prog, argv[1], FMT_VERSION);
+        fs_close(); return 1;
+    }
     if (r) {
         fprintf(stderr, "%s: %s: cannot recover file system state: %s\n", prog, argv[1], strerror(-r));
         fs_close(); return 1;

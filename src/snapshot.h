@@ -23,18 +23,20 @@ int snapshot_encode(const State *s, Stream *out);
 /* Append the stream as META pages, last page first, each recording root.
  * *first is the first page's offset. 0 or -errno from store_append. */
 int snapshot_write_pages(Store *st, const Stream *b, uint64_t root, uint64_t *first);
-/* Decode and validate a complete snapshot stream into *out (which must be
- * empty). 0, -EIO for any malformed or semantically invalid content, or
+/* Decode (format.h) and semantically validate a complete snapshot stream
+ * into *out. 0, -EIO for any malformed or semantically invalid content, or
  * -ENOMEM. On failure *out is empty. */
 int snapshot_decode(const unsigned char *p, size_t size, State *out);
 /* Semantic validation of a decoded namespace (see docs/design.md). */
 int snapshot_validate(State *s);
 
-/* Recover the committed state of the device: find the authoritative root
- * (the newest block, or the COMMIT it names), read its META chain and
- * decode it. On success *root is that COMMIT's offset, or NONE (with an
- * empty *out) if the device holds no committed state. On failure *out is
- * empty and -EIO (inconsistent content) or another -errno is returned. */
+/* Find the authoritative root (the newest block, or the COMMIT it names)
+ * and concatenate its META chain into *b (stream_free). *root is that
+ * COMMIT's offset, or NONE (empty stream) if the device holds no committed
+ * state. -EIO for inconsistent content, -ENOTSUP if a block on that path
+ * belongs to another format version, or another -errno. */
+int snapshot_read_stream(Store *st, Stream *b, uint64_t *root);
+/* snapshot_read_stream + snapshot_decode. On failure *out is empty. */
 int snapshot_load(Store *st, State *out, uint64_t *root);
 
 #endif

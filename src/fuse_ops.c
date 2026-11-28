@@ -130,8 +130,18 @@ int fs_rename(const char *from, const char *to, unsigned flags)
     return txn_finish(&t, r);
 }
 
+/* A time the format can store: seconds >= 0 (docs/format.md). */
+static int representable(const struct timespec *t)
+{
+    if (t->tv_nsec == UTIME_NOW || t->tv_nsec == UTIME_OMIT) return 1;
+    return t->tv_sec >= 0 && t->tv_nsec >= 0 && t->tv_nsec < 1000000000;
+}
+
 int fs_utimens(const char *p, const struct timespec tv[2], struct fuse_file_info *fi)
 {
+    /* Before 1970 (or malformed): refused rather than published. A snapshot
+     * holding such a time could not be loaded again. */
+    if (tv && !representable(&tv[1])) return -EINVAL;
     Txn t; int r = txn_begin(&t); if (r) return r;
     Node *n = ns_by_handle(&t.s, p, fh(fi));
     if (!n) r = -ENOENT;

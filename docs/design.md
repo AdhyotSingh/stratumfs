@@ -13,11 +13,13 @@ complete new metadata snapshot with one final append.
 
 ## Block types
 
-Every file system block begins with a 40-byte header of five 64-bit fields:
+Every file system block begins with a 40-byte header of five 64-bit
+little-endian fields (byte layouts, validation and the compatibility policy:
+[format.md](format.md)):
 
 | Field | Meaning |
 |---|---|
-| `magic` | `"STRATFS1"`, which also identifies format version 1 |
+| `magic` | `"STRATFS1"`: `STRATFS` and the format version (1) as one ASCII digit |
 | `type` | `DATA` = 1, `META` = 2, `COMMIT` = 3 |
 | `root` | Offset of the last **committed** COMMIT block when this block was written (`UINT64_MAX` before the first commit) |
 | `next` | Type-specific link (`UINT64_MAX` if none) |
@@ -33,17 +35,20 @@ The payload limit is 65,536 − 40 = 65,496 bytes.
 * **COMMIT** has no payload. Its `next` points to the first META page of the
   snapshot it publishes.
 
-The header is currently copied as a native C struct. Both supported targets
-(arm64 and x86-64 Linux) are little-endian with identical layout, so images
-move between them. Explicit field-by-field encoding is planned (Milestone 3).
+All persisted integers are encoded field by field in little-endian order
+(`src/format.c`); no C structure is stored. Milestone 2 images, which copied
+native structures, are byte-identical to this encoding on both supported
+targets and remain readable and writable ([format.md](format.md#compatibility-policy)).
+A block of another format version makes the mount fail without modifying
+the image.
 
 ## Metadata snapshot
 
 The snapshot is a byte stream holding the next inode number, the node count,
 and then for each linked node:
 
-* ten 64-bit fields: inode, mode, size, mtime s/ns, ctime s/ns, path length,
-  extent count, reserved;
+* ten 64-bit little-endian fields: inode, mode, size, mtime s/ns, ctime
+  s/ns, path length, extent count, reserved (must be 0);
 * the path bytes;
 * `(chunk index, DATA offset)` extent pairs.
 
