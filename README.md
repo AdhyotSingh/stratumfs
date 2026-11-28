@@ -18,7 +18,7 @@ that state does not depend on how much history the device holds.
 
 ```mermaid
 flowchart LR
-    K[Kernel VFS] -->|FUSE| F[stratumfs<br/>src/stratumfs.c]
+    K[Kernel VFS] -->|FUSE| F[stratumfs<br/>src/*.c]
     F -->|append / read whole blocks| D[strand device<br/>device/strand.c]
     D -->|pwrite / pread / fsync| I[(image file)]
 ```

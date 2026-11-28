@@ -2,17 +2,28 @@
  * bounded retries, persistent failures at every transaction stage, ambiguous
  * appends, --sync publication/durability failures, and malformed snapshots.
  *
- * The implementation is included directly so that tests can inspect internal
- * state; a separate test interface is planned (Milestone 3). Assertions use
- * CHECK (tests/check.h), which is active in every build configuration. */
-#define _POSIX_C_SOURCE 200809L
-#include "strand.h"
+ * The tests link the file system modules normally. They mount and unmount
+ * with fs_image_open/fs_load/fs_close, run operations through the FUSE callbacks
+ * (fuse_ops.h), observe the instance through fs_live/fs_committed/
+ * fs_degraded, and craft blocks with store_append (src/testing.h lists the
+ * only test-specific hook). Assertions use CHECK (tests/check.h), which is
+ * active in every build configuration. */
+#include "fs.h"
+#include "fuse_ops.h"
+#include "namespace.h"
+#include "snapshot.h"
+#include "store.h"
+#include "testing.h"
+#include "transaction.h"
 #include "check.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
-#define STRATUMFS_TEST
-#include "../src/stratumfs.c"
+#include <unistd.h>
 
 static const strand_faults_t faults40 = {.fault_rate = 0.4, .seed = 537};
 static const strand_faults_t nofaults;
@@ -26,37 +37,39 @@ static void new_image(void)
     CHECK(fd >= 0);
     close(fd);
 }
+/* Root recorded by blocks the tests craft with append_block (staged
+ * blocks name the last committed root; tests may forge other values). */
+static uint64_t craft_root;
+static int append_block(uint64_t type, uint64_t next, const void *payload, size_t size, uint64_t *address)
+{
+    return store_append(fs_store(), type, craft_root, next, payload, size, address);
+}
+static strand_t *device(void) { return store_device(fs_store()); }
+
 /* Simulate unmount + mount: close the device, forget all in-memory state
- * (including degraded mode), reopen and recover. Returns load()'s result. */
+ * (including degraded mode), reopen and recover. Returns fs_load()'s result. */
 static int remount_flags(const strand_faults_t *f, unsigned flags)
 {
-    dispose(&state);
-    if (device) strand_close(device); /* may report EIO for a poisoned device */
-    committed = NONE; degraded = 0; durability_error = 0;
-    device = strand_open(image, f, flags);
-    CHECK(device);
-    return load();
+    fs_close();                       /* may report EIO for a poisoned device */
+    CHECK(fs_image_open(image, f, flags) == 0);
+    int r = fs_load();
+    craft_root = fs_committed();
+    return r;
 }
 static int remount(const strand_faults_t *f) { return remount_flags(f, 0); }
 static void reopen(void) { CHECK(remount(&faults40) == 0); }
 static void initialize(const strand_faults_t *f)
 {
     new_image();
-    dispose(&state);
-    if (device) CHECK(strand_close(device) == 0 || errno == EIO);
-    committed = NONE; degraded = 0; durability_error = 0;
-    device = strand_open(image, f, 0);
-    CHECK(device);
-    state.nextino = 2;
-    Node *root = calloc(1, sizeof *root);
-    CHECK(root);
-    root->path = strdup("/"); root->mode = S_IFDIR | 0755; root->ino = 1;
-    CHECK(root->path);
-    state.nodes = root; stamp(root);
-    CHECK(save(&state) == 0);
+    int r = fs_close();
+    CHECK(r == 0 || r == -EIO);
+    CHECK(fs_image_open(image, f, 0) == 0);
+    CHECK(fs_load() == 0);            /* an empty device: formats "/" */
+    CHECK(fs_live()->nextino == 2 && fs_committed() != NONE);
+    craft_root = fs_committed();
 }
-static void set_faults(const strand_faults_t *f) { CHECK(strand_set_faults(device, f) == 0); }
-static strand_stats_t stats(void) { strand_stats_t s; strand_get_stats(device, &s); return s; }
+static void set_faults(const strand_faults_t *f) { CHECK(strand_set_faults(device(), f) == 0); }
+static strand_stats_t stats(void) { strand_stats_t s; store_stats(fs_store(), &s); return s; }
 
 /* Digest of the complete logical state: every linked node's path, mode,
  * size, timestamps and contents. Equal digests mean equal visible states. */
@@ -66,14 +79,18 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n)
     while (n--) { h ^= *c++; h *= UINT64_C(0x100000001b3); }
     return h;
 }
+static int by_path_cmp(const void *a, const void *b)
+{
+    return strcmp((*(Node *const *)a)->path, (*(Node *const *)b)->path);
+}
 static uint64_t digest(void)
 {
     size_t n = 0;
-    for (Node *x = state.nodes; x; x = x->next) if (x->path) n++;
+    for (Node *x = fs_live()->nodes; x; x = x->next) if (x->path) n++;
     Node **v = malloc(n * sizeof *v);
     CHECK(v);
     n = 0;
-    for (Node *x = state.nodes; x; x = x->next) if (x->path) v[n++] = x;
+    for (Node *x = fs_live()->nodes; x; x = x->next) if (x->path) v[n++] = x;
     qsort(v, n, sizeof *v, by_path_cmp);
     uint64_t h = UINT64_C(0xcbf29ce484222325);
     static unsigned char buf[PAYLOAD];
@@ -84,7 +101,7 @@ static uint64_t digest(void)
         h = fnv(h, x->path, strlen(x->path) + 1);
         h = fnv(h, f, sizeof f);
         for (uint64_t at = 0; S_ISREG(x->mode) && at < x->size; at += PAYLOAD) {
-            CHECK(chunk(x, at / PAYLOAD, buf) == 0);
+            CHECK(ns_chunk(fs_store(), x, at / PAYLOAD, buf) == 0);
             size_t part = x->size - at < PAYLOAD ? (size_t)(x->size - at) : PAYLOAD;
             h = fnv(h, buf, part);
         }
@@ -96,7 +113,7 @@ static uint64_t digest(void)
 static uint64_t digest_without(const char *skip)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325);
-    for (Node *x = state.nodes; x; x = x->next) {
+    for (Node *x = fs_live()->nodes; x; x = x->next) {
         if (!x->path || !strcmp(x->path, skip)) continue;
         uint64_t f[3] = {x->mode, x->size, x->ino};
         uint64_t e = fnv(fnv(UINT64_C(0xcbf29ce484222325), x->path, strlen(x->path)), f, sizeof f);
@@ -122,13 +139,13 @@ static void semantics_test(void)
     CHECK(fs_read("/dir/file", buf, 13, PAYLOAD + 7, &fi) == 13);
     CHECK(buf[0] == 'a'); for (int i = 1; i < 13; i++) CHECK(buf[i] == 0);
     CHECK(fs_rmdir("/dir") == -ENOTEMPTY);
-    Node *n; CHECK(lookup(&state, "/dir/file/no", &n) == -ENOTDIR);
+    Node *n; CHECK(ns_lookup(fs_live(), "/dir/file/no", &n) == -ENOTDIR);
     CHECK(fs_rename("/dir", "/dir/inside", 0) == -EINVAL);
     CHECK(fs_unlink("/dir/file") == 0);
     CHECK(fs_read(NULL, buf, 1, PAYLOAD + 7, &fi) == 1 && buf[0] == 'a');
     CHECK(fs_release(NULL, &fi) == 0);
     CHECK(fs_rmdir("/dir") == 0);
-    reopen(); CHECK(by_path(&state, "/dir") == NULL);
+    reopen(); CHECK(ns_by_path(fs_live(), "/dir") == NULL);
 }
 
 static void add_padding(void)
@@ -139,14 +156,14 @@ static void add_padding(void)
         Node *n = calloc(1, sizeof *n); CHECK(n);
         char name[64]; snprintf(name, sizeof name, "/metadata-padding-%04d", i);
         n->path = strdup(name); CHECK(n->path);
-        n->mode = S_IFREG | 0644; n->ino = state.nextino++;
-        n->next = state.nodes; state.nodes = n;
+        n->mode = S_IFREG | 0644; n->ino = fs_live()->nextino++;
+        n->next = fs_live()->nodes; fs_live()->nodes = n;
     }
-    CHECK(save(&state) == 0);
+    CHECK(fs_test_publish_live() == 0);
 }
 static void remove_padding(void)
 {
-    Node **p = &state.nodes;
+    Node **p = &fs_live()->nodes;
     while (*p) {
         Node *x = *p;
         if (x->path && strncmp(x->path, "/metadata-padding-", 18) == 0) {
@@ -170,7 +187,7 @@ static unsigned boundary_test(int rename_test, int torn)
         if (!child) {
             strand_faults_t f = faults40;
             f.seed += step; f.crash_at = step; f.crash_torn = torn;
-            if (strand_set_faults(device, &f)) _exit(91);
+            if (strand_set_faults(device(), &f)) _exit(91);
             int r = rename_test ? fs_rename("/atomic", "/renamed", 0)
                 : fs_write("/atomic", fresh, len, 0, NULL);
             (void)r; _exit(90); /* Every chosen boundary must be reached. */
@@ -181,7 +198,7 @@ static unsigned boundary_test(int rename_test, int torn)
         /* Only a completed COMMIT append publishes the new state. */
         int expect_new = !torn && step == boundaries;
         if (rename_test) {
-            Node *a = by_path(&state, "/atomic"), *b = by_path(&state, "/renamed");
+            Node *a = ns_by_path(fs_live(), "/atomic"), *b = ns_by_path(fs_live(), "/renamed");
             CHECK((a != NULL) != (b != NULL));
             CHECK(expect_new ? b != NULL : a != NULL);
             CHECK(fs_read(a ? "/atomic" : "/renamed", got, len, 0, NULL) == (int)len);
@@ -268,7 +285,7 @@ static unsigned persistent_failure_test(void)
             cases++;
             CHECK(r == -EIO);
             CHECK(attempts == k - 1 + WRITE_ATTEMPTS); /* bounded */
-            CHECK(digest() == before && !degraded);
+            CHECK(digest() == before && !fs_degraded());
             /* An unrelated operation proceeds once the device recovers. */
             char name[48]; snprintf(name, sizeof name, "/ok-%llu", (unsigned long long)k);
             CHECK(fs_mkdir(name, 0755) == 0);
@@ -292,7 +309,7 @@ static void retry_policy_test(void)
     CHECK(fs_mkdir("/never", 0755) == -EIO);
     CHECK(stats().append_attempts - a0 == WRITE_ATTEMPTS);
     CHECK(fs_write("/g", "x", 1, 0, NULL) == -EIO);
-    CHECK(digest() == before && !degraded);
+    CHECK(digest() == before && !fs_degraded());
     set_faults(&nofaults);
     CHECK(fs_mkdir("/later", 0755) == 0);
     uint64_t after = digest();
@@ -304,7 +321,7 @@ static void retry_policy_test(void)
     set_faults(&nospc);
     a0 = stats().append_attempts;
     CHECK(fs_create("/full", 0644, NULL) == -ENOSPC);
-    CHECK(stats().append_attempts - a0 == 1 && digest() == before && !degraded);
+    CHECK(stats().append_attempts - a0 == 1 && digest() == before && !fs_degraded());
     set_faults(&nofaults);
 
     /* Transient window shorter than the budget: the operation succeeds. */
@@ -333,7 +350,7 @@ static void ambiguous_append_test(void)
         strand_faults_t lie = {.fail_at = k, .fail_count = 1, .fail_mode = STRAND_FAIL_LIE};
         strand_stats_t s0 = stats();
         set_faults(&lie);
-        CHECK(op_overwrite() == 0 && !degraded);
+        CHECK(op_overwrite() == 0 && !fs_degraded());
         strand_stats_t s = stats();
         CHECK(s.appends_ok - s0.appends_ok == n && s.append_attempts - s0.append_attempts == n &&
               s.reconciled - s0.reconciled == 1);
@@ -346,7 +363,7 @@ static void ambiguous_append_test(void)
         strand_faults_t unv = {.fail_at = k, .fail_count = 1, .fail_mode = STRAND_FAIL_UNVERIFIABLE};
         set_faults(&unv);
         CHECK(op_overwrite() == -EIO);
-        CHECK(degraded && strand_poisoned(device));
+        CHECK(fs_degraded() && strand_poisoned(device()));
         CHECK(digest() == before);                    /* live view: last known published */
         CHECK(fs_mkdir("/blocked", 0755) == -EROFS);  /* no mutation on an uncertain root */
         char b[8];
@@ -357,7 +374,7 @@ static void ambiguous_append_test(void)
         uint64_t recovered = digest();
         if (k == n) {
             /* Timestamps differ from the separate run; compare contents. */
-            Node *x = by_path(&state, "/f");
+            Node *x = ns_by_path(fs_live(), "/f");
             CHECK(x && fs_read("/f", b, 1, PAYLOAD - 20, NULL) == 1 && b[0] == 'Z');
         } else {
             CHECK(recovered == before);
@@ -375,7 +392,7 @@ static void foreign_and_partial_append_test(void)
     uint64_t before = digest();
     strand_faults_t foreign = {.fail_at = 1, .fail_count = 1, .fail_mode = STRAND_FAIL_FOREIGN};
     set_faults(&foreign);
-    CHECK(op_overwrite() == -EIO && degraded && strand_poisoned(device) && digest() == before);
+    CHECK(op_overwrite() == -EIO && fs_degraded() && strand_poisoned(device()) && digest() == before);
     CHECK(fs_mkdir("/x", 0755) == -EROFS);
     CHECK(remount(&nofaults) == -EIO);
 
@@ -383,7 +400,7 @@ static void foreign_and_partial_append_test(void)
     strand_faults_t partial = {.fail_at = 2, .fail_count = 1, .fail_mode = STRAND_FAIL_PARTIAL};
     strand_stats_t s0 = stats();
     set_faults(&partial);
-    CHECK(op_overwrite() == 0 && !degraded);
+    CHECK(op_overwrite() == 0 && !fs_degraded());
     strand_stats_t s1 = stats();
     CHECK(s1.append_attempts - s0.append_attempts == 5 && s1.appends_ok - s0.appends_ok == 4);
     uint64_t after = digest();
@@ -393,12 +410,12 @@ static void foreign_and_partial_append_test(void)
 /* --sync: the pre-commit barrier and the post-commit durability point. */
 static void sync_semantics_test(void)
 {
-    sync_commits = 1;
+    fs_set_sync(1);
     /* Case B: both syncs succeed. */
     fixture();
     uint64_t s0 = stats().syncs;
     CHECK(fs_create("/b", 0644, NULL) == 0);
-    CHECK(stats().syncs == s0 + 2 && !degraded);
+    CHECK(stats().syncs == s0 + 2 && !fs_degraded());
 
     /* Case A: the barrier before COMMIT fails. Nothing is published. */
     fixture();
@@ -406,10 +423,10 @@ static void sync_semantics_test(void)
     strand_faults_t pre = {.sync_fail_at = 1, .sync_fail_count = 1};
     set_faults(&pre);
     CHECK(fs_create("/a", 0644, NULL) == -EIO);
-    CHECK(degraded && digest() == before && by_path(&state, "/a") == NULL);
+    CHECK(fs_degraded() && digest() == before && ns_by_path(fs_live(), "/a") == NULL);
     CHECK(fs_mkdir("/x", 0755) == -EROFS && fs_unlink("/g") == -EROFS);
     CHECK(remount(&nofaults) == 0 && digest() == before);
-    CHECK(!degraded && fs_mkdir("/x", 0755) == 0); /* remount clears it */
+    CHECK(!fs_degraded() && fs_mkdir("/x", 0755) == 0); /* remount clears it */
 
     /* Case C: COMMIT appended, then the durability sync fails. The new state
      * is published and adopted (not rolled back); EIO reports unknown
@@ -418,10 +435,10 @@ static void sync_semantics_test(void)
     strand_faults_t post = {.sync_fail_at = 2, .sync_fail_count = 1};
     set_faults(&post);
     CHECK(fs_create("/c", 0644, NULL) == -EIO);
-    CHECK(degraded && by_path(&state, "/c") != NULL);
+    CHECK(fs_degraded() && ns_by_path(fs_live(), "/c") != NULL);
     uint64_t live = digest();
     CHECK(fs_write("/g", "y", 1, 0, NULL) == -EROFS);
-    CHECK(remount(&nofaults) == 0 && digest() == live && by_path(&state, "/c"));
+    CHECK(remount(&nofaults) == 0 && digest() == live && ns_by_path(fs_live(), "/c"));
 
     /* Process death right after a complete COMMIT append (before the
      * durability sync and before the callback returns): recovery selects
@@ -431,25 +448,25 @@ static void sync_semantics_test(void)
     pid_t child = fork(); CHECK(child >= 0);
     if (!child) {
         strand_faults_t f = {.crash_at = 2}; /* create = META + COMMIT */
-        if (strand_set_faults(device, &f)) _exit(91);
+        if (strand_set_faults(device(), &f)) _exit(91);
         (void)fs_create("/d1", 0644, NULL);
         _exit(90);
     }
     int st; CHECK(waitpid(child, &st, 0) == child && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
-    CHECK(remount(&nofaults) == 0 && by_path(&state, "/d1") != NULL);
-    sync_commits = 0;
+    CHECK(remount(&nofaults) == 0 && ns_by_path(fs_live(), "/d1") != NULL);
+    fs_set_sync(0);
 }
 
 /* ---- malformed snapshots ---- */
 
-static void put64s(Stream *b, uint64_t v) { CHECK(put(b, &v, sizeof v) == 0); }
+static void put64s(Stream *b, uint64_t v) { CHECK(stream_put(b, &v, sizeof v) == 0); }
 static void node(Stream *b, uint64_t ino, uint64_t mode, uint64_t size, const char *path,
                  const Extent *ext, uint64_t count, uint64_t nsec, uint64_t reserved)
 {
     uint64_t f[10] = {ino, mode, size, 1, nsec, 1, 0, strlen(path), count, reserved};
-    CHECK(put(b, f, sizeof f) == 0);
-    CHECK(put(b, path, strlen(path)) == 0);
-    if (count) CHECK(put(b, ext, count * sizeof *ext) == 0);
+    CHECK(stream_put(b, f, sizeof f) == 0);
+    CHECK(stream_put(b, path, strlen(path)) == 0);
+    if (count) CHECK(stream_put(b, ext, count * sizeof *ext) == 0);
 }
 /* Publish an arbitrary snapshot stream as META pages plus COMMIT. */
 static void publish(Stream *b, int commit_payload)
@@ -462,7 +479,7 @@ static void publish(Stream *b, int commit_payload)
     }
     uint64_t root;
     CHECK(append_block(COMMIT, next, "x", commit_payload ? 1 : 0, &root) == 0);
-    committed = root;
+    craft_root = root;
 }
 
 enum { M_COUNT_HUGE, M_PATHLEN_HUGE, M_EXTCOUNT_HUGE, M_DUP_PATH, M_NO_ROOT, M_ROOT_FILE,
@@ -491,12 +508,12 @@ static void malformed_case(int m)
     switch (m) {
     case M_PATHLEN_HUGE: {
         uint64_t f[10] = {2, S_IFREG | 0644, 0, 0, 0, 0, 0, UINT64_C(1) << 40, 0, 0};
-        CHECK(put(&b, f, sizeof f) == 0);
+        CHECK(stream_put(&b, f, sizeof f) == 0);
         break;
     }
     case M_EXTCOUNT_HUGE: {
         uint64_t f[10] = {2, S_IFREG | 0644, PAYLOAD, 0, 0, 0, 0, 2, UINT64_MAX / 16, 0};
-        CHECK(put(&b, f, sizeof f) == 0 && put(&b, "/f", 2) == 0);
+        CHECK(stream_put(&b, f, sizeof f) == 0 && stream_put(&b, "/f", 2) == 0);
         break;
     }
     case M_DUP_PATH: node(&b, 2, S_IFDIR | 0755, 0, "/", NULL, 0, 0, 0); break;
@@ -517,7 +534,7 @@ static void malformed_case(int m)
     case M_PATH_DOTDOT: node(&b, 2, S_IFDIR | 0755, 0, "/..", NULL, 0, 0, 0); break;
     case M_PATH_NUL: {
         uint64_t f[10] = {2, S_IFREG | 0644, 0, 0, 0, 0, 0, 3, 0, 0};
-        CHECK(put(&b, f, sizeof f) == 0 && put(&b, "/a\0", 3) == 0);
+        CHECK(stream_put(&b, f, sizeof f) == 0 && stream_put(&b, "/a\0", 3) == 0);
         break;
     }
     case M_TRAILING: node(&b, 2, S_IFREG | 0644, 10, "/f", &e1, 1, 0, 0); put64s(&b, 0); break;
@@ -535,13 +552,13 @@ static void malformed_case(int m)
         } else {
             CHECK(append_block(COMMIT, data_block, NULL, 0, &root) == 0);
         }
-        committed = root;
+        craft_root = root;
         goto check;
     }
     if (m == M_BAD_TYPE) { uint64_t x; CHECK(append_block(7, NONE, "?", 1, &x) == 0); goto check; }
     if (m == M_ROOT_NOT_COMMIT) {
         /* A staged block whose committed-root field names a DATA block. */
-        uint64_t x; committed = data_block;
+        uint64_t x; craft_root = data_block;
         CHECK(append_block(META, NONE, "?", 1, &x) == 0);
         goto check;
     }
@@ -555,7 +572,7 @@ check:
 
 /* ---- file-handle references ---- */
 
-static Node *node_at(const char *path) { return by_path(&state, path); }
+static Node *node_at(const char *path) { return ns_by_path(fs_live(), path); }
 
 static void handle_reference_test(void)
 {
@@ -580,18 +597,18 @@ static void handle_reference_test(void)
     /* Published create whose durability sync fails (--sync Case C): the file
      * exists in the published namespace, EIO is returned, no handle is
      * delivered and no reference remains. */
-    sync_commits = 1;
+    fs_set_sync(1);
     fixture();
     CHECK(fs_open("/g", &held) == 0 && node_at("/g")->opens == 1);
     CHECK(fs_open("/f", &orphan) == 0);
     CHECK(fs_unlink("/f") == 0);                 /* open-after-unlink */
-    Node *unlinked = by_ino(&state, orphan.fh);
+    Node *unlinked = ns_by_ino(fs_live(), orphan.fh);
     CHECK(unlinked && unlinked->path == NULL && unlinked->opens == 1);
     memset(&fi, 0, sizeof fi);
     strand_faults_t post = {.sync_fail_at = 2, .sync_fail_count = 1};
     set_faults(&post);
     CHECK(fs_create("/c", 0644, &fi) == -EIO);
-    CHECK(degraded && fi.fh == 0);
+    CHECK(fs_degraded() && fi.fh == 0);
     CHECK(node_at("/c") != NULL && node_at("/c")->opens == 0);   /* no leaked reference */
     CHECK(fs_mkdir("/x", 0755) == -EROFS);
     /* Cleanup still works in degraded mode: existing handles release, and an
@@ -599,12 +616,12 @@ static void handle_reference_test(void)
     char b[8];
     CHECK(fs_read(NULL, b, 5, 0, &held) == 5);
     CHECK(fs_release(NULL, &held) == 0 && node_at("/g")->opens == 0);
-    CHECK(fs_release(NULL, &orphan) == 0 && by_ino(&state, orphan.fh) == NULL);
+    CHECK(fs_release(NULL, &orphan) == 0 && ns_by_ino(fs_live(), orphan.fh) == NULL);
     unsigned total = 0;
-    for (Node *n = state.nodes; n; n = n->next) total += n->opens;
+    for (Node *n = fs_live()->nodes; n; n = n->next) total += n->opens;
     CHECK(total == 0);
     CHECK(remount(&nofaults) == 0 && node_at("/c") != NULL && node_at("/f") == NULL);
-    sync_commits = 0;
+    fs_set_sync(0);
 }
 
 /* ---- limits that must keep every published snapshot loadable ---- */
@@ -640,11 +657,11 @@ static void limits_test(void)
     CHECK(remount(&nofaults) == 0 && digest() == after);
 
     /* Inode numbers exhausted: creation fails cleanly; image stays valid. */
-    state.nextino = UINT64_MAX;
-    CHECK(save(&state) == 0);
+    fs_live()->nextino = UINT64_MAX;
+    CHECK(fs_test_publish_live() == 0);
     CHECK(fs_create("/one-too-many", 0644, NULL) == -ENOSPC);
     after = digest();
-    CHECK(remount(&nofaults) == 0 && digest() == after && state.nextino == UINT64_MAX);
+    CHECK(remount(&nofaults) == 0 && digest() == after && fs_live()->nextino == UINT64_MAX);
 }
 
 /* ---- application fsync ---- */
@@ -654,14 +671,14 @@ static void app_fsync_test(void)
     fixture();
     uint64_t s0 = stats().syncs;
     CHECK(fs_fsync("/g", 0, NULL) == 0 && fs_fsyncdir("/d", 0, NULL) == 0);
-    CHECK(stats().syncs == s0 + 2 && !degraded);
+    CHECK(stats().syncs == s0 + 2 && !fs_degraded());
     /* A failed fsync: EIO, degraded; the published state is unaffected and
      * a retried fsync cannot claim durability. */
     CHECK(fs_write("/g", "SYNC", 4, 0, NULL) == 4);
     uint64_t live = digest();
     strand_faults_t f = {.sync_fail_at = 1, .sync_fail_count = 1};
     set_faults(&f);
-    CHECK(fs_fsync("/g", 0, NULL) == -EIO && degraded);
+    CHECK(fs_fsync("/g", 0, NULL) == -EIO && fs_degraded());
     CHECK(fs_fsync("/g", 0, NULL) == -EIO);          /* not a false success */
     CHECK(fs_mkdir("/x", 0755) == -EROFS && digest() == live);
     CHECK(remount(&nofaults) == 0 && digest() == live);
@@ -671,9 +688,7 @@ static void app_fsync_test(void)
 
 static void corrupt_image_byte(uint64_t at)
 {
-    dispose(&state);
-    CHECK(strand_close(device) == 0);
-    device = NULL;
+    CHECK(fs_close() == 0);
     int fd = open(image, O_RDWR);
     unsigned char c;
     CHECK(fd >= 0 && pread(fd, &c, 1, (off_t)at) == 1);
@@ -689,14 +704,14 @@ static void reachable_corruption_test(void)
     for (int i = 0; i < 900; i++) {                  /* make the snapshot 2 pages */
         char name[48]; snprintf(name, sizeof name, "/pad-%04d", i);
         Node *n = calloc(1, sizeof *n); CHECK(n);
-        n->path = strdup(name); n->mode = S_IFREG | 0644; n->ino = state.nextino++;
-        n->next = state.nodes; state.nodes = n;
+        n->path = strdup(name); n->mode = S_IFREG | 0644; n->ino = fs_live()->nextino++;
+        n->next = fs_live()->nodes; fs_live()->nodes = n;
     }
-    CHECK(save(&state) == 0);
+    CHECK(fs_test_publish_live() == 0);
     unsigned char buf[STRAND_MAX_BLOCK_SIZE]; Header h;
-    CHECK(read_block(committed, buf, &h) == 0 && h.type == COMMIT);
+    CHECK(store_read(fs_store(), fs_committed(), buf, &h) == 0 && h.type == COMMIT);
     uint64_t first_meta = h.next;
-    CHECK(read_block(first_meta, buf, &h) == 0 && h.type == META && h.next != NONE);
+    CHECK(store_read(fs_store(), first_meta, buf, &h) == 0 && h.type == META && h.next != NONE);
     corrupt_image_byte(h.next + 32 + 40 + 100);      /* inside the second page */
     CHECK(remount(&nofaults) == -EIO);               /* never an older snapshot */
     CHECK(remount_flags(&nofaults, STRAND_DISCARD_CORRUPT_TAIL) == -EIO); /* override cannot mask it */
@@ -723,7 +738,7 @@ static void reachable_corruption_test(void)
     CHECK(fs_read("/s", got, 200, 2 * PAYLOAD - 100, NULL) == -EIO); /* damaged -> intact */
     CHECK(fs_write("/s", "zz", 2, PAYLOAD + 7, NULL) == -EIO);  /* read-modify-write of damage */
     CHECK(fs_truncate("/s", PAYLOAD + 10, NULL) == -EIO);       /* shrink inside the damage */
-    CHECK(!degraded && digest_without("/s") == before);
+    CHECK(!fs_degraded() && digest_without("/s") == before);
     /* Operations that do not read the damaged chunk still work, and replacing
      * the whole damaged chunk heals the file. */
     CHECK(fs_write("/s", data, PAYLOAD, PAYLOAD, NULL) == PAYLOAD);
@@ -751,13 +766,12 @@ static void bad_reference_test(void)
     CHECK(fs_read("/wrongtype", buf, sizeof buf, 0, NULL) == -EIO);
     CHECK(fs_read("/nowhere", buf, sizeof buf, 0, NULL) == -EIO);
     /* A write that must read-modify-write the damaged chunk fails cleanly. */
-    CHECK(fs_write("/nowhere", "x", 1, 0, NULL) == -EIO && !degraded);
+    CHECK(fs_write("/nowhere", "x", 1, 0, NULL) == -EIO && !fs_degraded());
 }
 
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    (void)operations;
 
     semantics_test();
     printf("ok   semantics (sparse, truncate/regrow, open-after-unlink, errors), 40%% faults\n");
@@ -800,8 +814,7 @@ int main(void)
     app_fsync_test();
     printf("ok   application fsync/fsyncdir, including failure\n");
 
-    dispose(&state);
-    CHECK(strand_close(device) == 0);
+    CHECK(fs_close() == 0);
     unlink(image);
     puts("PASS: file system");
     return 0;

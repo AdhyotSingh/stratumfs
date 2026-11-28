@@ -14,12 +14,19 @@
  *
  * Usage: recovery_diag [output.json]   (default: print tables only)
  */
-#define _POSIX_C_SOURCE 200809L
-#include "strand.h"
+#include "fs.h"
+#include "fuse_ops.h"
+#include "namespace.h"
+#include "snapshot.h"
+#include "store.h"
+#include "testing.h"
+#include "transaction.h"
 #include "check.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
-#define STRATUMFS_TEST
-#include "../src/stratumfs.c"
+#include <unistd.h>
 
 #define SAMPLES 7
 static char image[] = "/tmp/stratumfs-diag-XXXXXX";
@@ -46,17 +53,9 @@ static uint64_t image_bytes(void)
 
 static void fresh_fs(void)
 {
-    dispose(&state);
-    if (device) strand_close(device);
+    fs_close();
     unlink(image);
-    committed = NONE;
-    device = strand_open(image, NULL, 0);
-    CHECK(device);
-    Node *root = calloc(1, sizeof *root);
-    CHECK(root);
-    root->path = strdup("/"); root->mode = S_IFDIR | 0755; root->ino = 1;
-    state.nodes = root; state.nextino = 2; stamp(root);
-    CHECK(save(&state) == 0);
+    CHECK(fs_mount(image, NULL, 0) == 0);   /* formats "/" */
 }
 /* Live state: `files` regular files of 10,000 bytes each, built directly
  * in memory and published with a single commit (each holds one extent). */
@@ -66,27 +65,22 @@ static void live_state(unsigned files)
     static unsigned char chunkbuf[PAYLOAD];
     memset(chunkbuf, 'd', sizeof chunkbuf);
     uint64_t data;
-    CHECK(append_block(DATA, NONE, chunkbuf, PAYLOAD, &data) == 0);
+    CHECK(store_append(fs_store(), DATA, fs_committed(), NONE, chunkbuf, PAYLOAD, &data) == 0);
     for (unsigned i = 0; i < files; i++) {
         Node *n = calloc(1, sizeof *n);
         CHECK(n);
         char name[64];
         snprintf(name, sizeof name, "/file-%06u", i);
-        n->path = strdup(name); n->mode = S_IFREG | 0644; n->ino = state.nextino++;
+        n->path = strdup(name); n->mode = S_IFREG | 0644; n->ino = fs_live()->nextino++;
         n->size = 10000; n->count = 1; n->ext = malloc(sizeof *n->ext);
         CHECK(n->path && n->ext);
         n->ext[0] = (Extent){0, data};
-        stamp(n);
-        n->next = state.nodes; state.nodes = n;
+        ns_stamp(n);
+        n->next = fs_live()->nodes; fs_live()->nodes = n;
     }
-    CHECK(save(&state) == 0);
+    CHECK(fs_test_publish_live() == 0);
 }
-static void close_fs(void)
-{
-    dispose(&state);
-    CHECK(strand_close(device) == 0);
-    device = NULL;
-}
+static void close_fs(void) { CHECK(fs_close() == 0); }
 /* Bitwise CRC-32, independent of the device's table implementation. */
 static uint32_t crc_bits(uint32_t crc, const unsigned char *p, size_t n)
 {
@@ -158,33 +152,32 @@ typedef struct {
 static mount_cost measure_mount(void)
 {
     mount_cost c = {0};
-    committed = NONE;
+    Store *st = fs_store();
     double t0 = now_us();
     /* The override lets forged rows (reported as corrupt) still be timed;
      * it does not change discovery work. */
-    device = strand_open(image, NULL, STRAND_DISCARD_CORRUPT_TAIL);
+    CHECK(fs_image_open(image, NULL, STRAND_DISCARD_CORRUPT_TAIL) == 0);
     double t1 = now_us();
-    CHECK(device);
-    strand_get_stats(device, &c.disc);
-    /* Phase 2 (as in load()): newest block, then the COMMIT it names. */
-    unsigned char buf[STRAND_MAX_BLOCK_SIZE];
+    store_stats(st, &c.disc);
+    /* Phase 2 (as in snapshot_load()): newest block, then the COMMIT it names. */
+    static unsigned char buf[STRAND_MAX_BLOCK_SIZE];
     Header h;
-    ssize_t last = strand_last(device);
-    CHECK(last > 0);
-    CHECK(read_block((uint64_t)last, buf, &h) == 0);
-    uint64_t root = h.type == COMMIT ? (uint64_t)last : h.root;
-    CHECK(read_block(root, buf, &h) == 0 && h.type == COMMIT);
+    uint64_t last;
+    CHECK(store_last(st, &last) == 0 && last > 0);
+    CHECK(store_read(st, last, buf, &h) == 0);
+    uint64_t root = h.type == COMMIT ? last : h.root;
+    CHECK(store_read(st, root, buf, &h) == 0 && h.type == COMMIT);
     double t2 = now_us();
     strand_stats_t s2;
-    strand_get_stats(device, &s2);
+    store_stats(st, &s2);
     c.root_reads = 2; /* block reads */
-    /* Phase 3: the full load() repeats phase 2 (2 reads) and adds the META
-     * chain and parsing; its time minus phase 2 is the reconstruction. */
+    /* Phase 3: the full fs_load() repeats phase 2 (2 reads) and adds the
+     * META chain and parsing; its time minus phase 2 is the reconstruction. */
     double t3 = now_us();
-    CHECK(load() == 0);
+    CHECK(fs_load() == 0);
     double t4 = now_us();
     strand_stats_t s4;
-    strand_get_stats(device, &s4);
+    store_stats(st, &s4);
     c.discover_us = t1 - t0;
     c.root_us = t2 - t1;
     c.meta_us = (t4 - t3) - c.root_us;
@@ -238,7 +231,6 @@ static void report(const char *experiment, const char *param, uint64_t value, co
 
 int main(int argc, char **argv)
 {
-    (void)operations;
     setvbuf(stdout, NULL, _IOLBF, 0);
     int fd = mkstemp(image);
     CHECK(fd >= 0);
@@ -296,7 +288,7 @@ int main(int argc, char **argv)
     unsigned es[] = {1000, 10000, 100000};
     for (size_t i = 0; i < sizeof es / sizeof *es; i++) {
         live_state(10);
-        Node *n = by_path(&state, "/file-000000");
+        Node *n = ns_by_path(fs_live(), "/file-000000");
         CHECK(n);
         uint64_t addr = n->ext[0].address;
         free(n->ext);
@@ -305,7 +297,7 @@ int main(int argc, char **argv)
         for (unsigned k = 0; k < es[i]; k++) n->ext[k] = (Extent){es[i] - 1 - k, addr}; /* reverse order */
         n->count = es[i];
         n->size = (uint64_t)es[i] * PAYLOAD;
-        CHECK(save(&state) == 0);
+        CHECK(fs_test_publish_live() == 0);
         close_fs();
         report("extents", "E", es[i], "one file, extents stored in reverse order");
     }

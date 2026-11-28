@@ -24,7 +24,7 @@ Written by the author for the assignment and carried into this repository:
 
 | Coursework file | StratumFS file | Changes |
 |---|---|---|
-| File system implementation | `src/stratumfs.c` | Ported to the new device API; renamed; `--sync` power-loss mode; argument and error handling in `main` |
+| File system implementation | `src/*.c` | Ported to the new device API; renamed; `--sync` power-loss mode; argument and error handling in `main`. Since Milestone 3 split into modules ([docs/architecture.md](docs/architecture.md)) and extended |
 | In-process crash-boundary test | `tests/fs_test.c` | Uses device-level crash injection instead of wrapping the write call with a macro; adds torn-append crashes; checks that the old or new state is recovered as expected at every boundary |
 | Measurement script | `bench/measure.py` | Renamed paths and environment variables; records the platform |
 

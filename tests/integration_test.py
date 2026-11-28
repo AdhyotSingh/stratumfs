@@ -39,7 +39,7 @@ MOUNT_DEADLINE = 15.0
 UNMOUNT_DEADLINE = 15.0
 TEST_DEADLINE = 120.0
 PAYLOAD = 65536 - 40          # bytes of file data per DATA block
-WRITE_ATTEMPTS = 32           # retry budget in src/stratumfs.c
+WRITE_ATTEMPTS = 32           # retry budget (WRITE_ATTEMPTS in src/store.h)
 DEAD = (errno.ENOTCONN, errno.ECONNABORTED)
 SANITIZER_EXIT = (86, 87)     # ASAN_OPTIONS / UBSAN_OPTIONS exitcode (Makefile)
 

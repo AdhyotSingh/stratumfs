@@ -10,7 +10,7 @@ WARN    := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wformat=2 \
 ifeq ($(WERROR),1)
 WARN    += -Werror
 endif
-CPPFLAGS += -D_FILE_OFFSET_BITS=64 -Idevice -Itests
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -Isrc -Idevice -Itests
 BUILD   ?= build
 ALLFLAGS = $(CPPFLAGS) $(CFLAGS) $(SANFLAGS) $(WARN)
 
@@ -18,7 +18,9 @@ FUSE_CFLAGS = $(shell pkg-config fuse3 --cflags)
 FUSE_LIBS   = $(shell pkg-config fuse3 --libs)
 
 DEVICE  := device/strand.c device/strand.h
-FS      := src/stratumfs.c $(DEVICE)
+# File system modules (docs/architecture.md); main.c is the daemon only.
+FS_SRCS := src/store.c src/extent.c src/namespace.c src/snapshot.c src/transaction.c src/fuse_ops.c
+FS      := $(FS_SRCS) $(wildcard src/*.h) $(DEVICE)
 # Unit tests are killed rather than allowed to hang.
 TIMEOUT := $(shell command -v timeout >/dev/null 2>&1 && echo "timeout --signal=KILL 900")
 PYTHON  ?= python3
@@ -53,18 +55,18 @@ $(BUILD):
 $(BUILD)/.flags: FORCE | $(BUILD)
 	@echo '$(CC) $(ALLFLAGS)' | cmp -s - $@ || echo '$(CC) $(ALLFLAGS)' > $@
 
-$(BUILD)/stratumfs: $(FS) $(BUILD)/.flags
-	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ src/stratumfs.c device/strand.c $(FUSE_LIBS)
+$(BUILD)/stratumfs: src/main.c $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ src/main.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 
 $(BUILD)/fs_test: tests/fs_test.c tests/check.h $(FS) $(BUILD)/.flags
-	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/fs_test.c device/strand.c $(FUSE_LIBS)
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/fs_test.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 
 # The device has no FUSE dependency and builds on any POSIX host.
 $(BUILD)/strand_test: tests/strand_test.c tests/check.h $(DEVICE) $(BUILD)/.flags
 	$(CC) $(ALLFLAGS) -o $@ tests/strand_test.c device/strand.c
 
 $(BUILD)/recovery_diag: bench/recovery_diag.c $(FS) $(BUILD)/.flags
-	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ bench/recovery_diag.c device/strand.c $(FUSE_LIBS)
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ bench/recovery_diag.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 
 test: $(BUILD)/strand_test $(BUILD)/fs_test
 	$(TIMEOUT) $(BUILD)/strand_test
@@ -113,10 +115,9 @@ diag-recovery: $(BUILD)/recovery_diag
 
 # In-process comparative benchmark (bench/fsbench.c) of this tree; see
 # docs/performance.md. bench/compare.sh runs it against other revisions.
-BENCH_ADAPTER := bench/adapter_m2.c
-$(BUILD)/fsbench: bench/fsbench.c bench/adapter.h $(BENCH_ADAPTER) tests/check.h $(FS) $(BUILD)/.flags
-	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -Isrc -Ibench -DBENCH_REV='"tree"' -DBENCH_CFLAGS='"$(CFLAGS)"' \
-	    -o $@ bench/fsbench.c $(BENCH_ADAPTER) device/strand.c $(FUSE_LIBS)
+$(BUILD)/fsbench: bench/fsbench.c bench/adapter.h bench/adapter_m3.c tests/check.h $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -Ibench -DBENCH_REV='"tree"' -DBENCH_CFLAGS='"$(CFLAGS)"' \
+	    -o $@ bench/fsbench.c bench/adapter_m3.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 bench: $(BUILD)/fsbench
 	$(BUILD)/fsbench $(BENCH_ARGS)
 

@@ -57,7 +57,7 @@ needs no read (tested in `t_reachable_corruption`).
 
 | Question | Answer |
 |---|---|
-| Where | Filesystem layer, per block append (`append_block` in `src/stratumfs.c`). The device does not retry, and whole transactions are never retried. |
+| Where | Filesystem layer, per block append (`store_append` in `src/store.c`). The device does not retry, and whole transactions are never retried. |
 | What is retried | Only `EIO`, and only while the device is not poisoned. By the device contract (next section), a non-poisoned failure means no block was created, so a retry with identical bytes cannot publish a duplicate. |
 | What is not retried | `ENOSPC`, `EFBIG`, `EINVAL`, `EROFS` and every other errno are permanent and returned at once. |
 | Budget | 32 attempts per block append (`WRITE_ATTEMPTS`). |
@@ -120,7 +120,7 @@ process can no longer vouch for the authoritative root or its durability.
 
 | Callback | In degraded mode |
 |---|---|
-| create, mkdir, write, truncate, unlink, rmdir, rename, utimens | `EROFS` (`begin()`); nothing is appended |
+| create, mkdir, write, truncate, unlink, rmdir, rename, utimens | `EROFS` (`txn_begin()`); nothing is appended |
 | getattr, readdir, open, read | Work, from the last state this process knows to be published |
 | release | Works: drops the handle's reference and frees an unlinked file on its last release (in-memory only, no I/O) |
 | fsync, fsyncdir | `EIO`: durability cannot be confirmed (a repeated fsync must not report false success) |
@@ -130,7 +130,7 @@ without a remount is not attempted.
 
 ## Publication, durability and application-level synchronization
 
-* **Publication point:** the COMMIT append returning success (`save()`). The
+* **Publication point:** the COMMIT append returning success (`publish()` in `src/transaction.c`). The
   in-memory state is swapped only after it, and it is never rolled back
   afterwards.
 * **Durability point:** a successful `strand_sync` after publication.
@@ -150,7 +150,7 @@ All "durable" statements mean only that `fsync` reported success. Physical
 power-loss behavior has not been established.
 
 **Handles versus publication.** `create` publishes the new name first; the
-file handle (and its open reference) is created only after `finish()`
+file handle (and its open reference) is created only after `txn_finish()`
 succeeds. If the name was published but the durability sync failed, the
 file exists, `EIO` is returned, and no reference is held, because the kernel
 will never send a `release` for a handle it never received. This is tested
@@ -284,8 +284,8 @@ Tested in `limits_test` and in 27 malformed-snapshot cases.
 | E = Σ eᵢ | live extents (eᵢ: extents of file i) |
 | L | maximum path length, at most 4,095 |
 
-The bounds below are derived from `scan_tail`, `find_last`, `load` and
-`validate_state`, and are inspected rather than proven. B, W and L are
+The bounds below are derived from `scan_tail`, `find_last`, `snapshot_load` and
+`snapshot_validate`, and are inspected rather than proven. B, W and L are
 fixed by the format; O(·) treats them as constants only where stated.
 
 | Phase | Read calls | Bytes read | CPU | Auxiliary memory |
@@ -399,11 +399,11 @@ and E log E sorting terms.
 |---|---|---|---|
 | 1 | Published snapshots never reference incompletely written blocks | the COMMIT is appended only after every DATA/META append succeeded; appends are atomic under process crashes | 18 crash boundaries; crash campaigns |
 | 2 | Definite pre-publication failures leave the authoritative root unchanged | `committed` changes only after the COMMIT append; the candidate is discarded | `persistent_failure_test` (24 cases); `partial`/`enospc` modes; `t_persistent_eio`, `t_transient_eio`, `t_enospc` |
-| 3 | Publication is distinct from durability | separate points in `save()`; post-publication failure adopts the new state and returns `EIO` | `sync_semantics_test`, `handle_reference_test`, `t_sync_failures`, `t_create_sync_failure` |
+| 3 | Publication is distinct from durability | separate points in `publish()`; post-publication failure adopts the new state and returns `EIO` | `sync_semantics_test`, `handle_reference_test`, `t_sync_failures`, `t_create_sync_failure` |
 | 4 | Recovery never treats an unpublished staged snapshot as committed | staged blocks carry the old root | boundary tests at META stages |
 | 5 | Later transactions use the correct root, or are refused | the root advances only at publication; degraded mode when unknown | persistent and ambiguous tests (later operations, then remount equality); `EROFS` checks |
 | 6 | A retry cannot duplicate a publication | retries only after definite failures; byte-exact read-back reports a landed frame as success once | `lie` (appends = n, reconciled = 1); `foreign` → poison |
-| 7 | No indefinite software retry loop | bounded loop in `append_block` | fault rate 1 → exactly 32 attempts; `t_persistent_eio` within its deadline |
+| 7 | No indefinite software retry loop | bounded loop in `store_append` | fault rate 1 → exactly 32 attempts; `t_persistent_eio` within its deadline |
 | 8 | Untrusted image contents are validated before use | device header and length checks; snapshot field checks before allocation; semantic validation; limits enforced at creation too | 27 malformed snapshots, 3,000 mutated images, forged frames, superblock cases, reachable corruption; under ASan and UBSan |
 | 9 | Detectable committed-state corruption is not silently ignored | tail classification, the overlap rule, checksummed reads, read-or-fail for damaged DATA | `corruption-policy`, `overlapping-forgeries`, `reachable_corruption_test`, `t_corrupt_tail_refused`, `t_reachable_corruption`; ambiguous cases 8–9 remain |
 | 10 | Handles and references stay consistent across failures | the reference is taken only after publication; `release` works in degraded mode | `handle_reference_test`, `t_create_sync_failure`, `t_open_after_unlink` |
@@ -423,6 +423,7 @@ the targets.
 | `make integration-asan` / `integration-ubsan` | The same against an instrumented daemon; a sanitizer report or exit status 86/87 fails the test |
 | `make crash-campaign SEEDS="..." ROUNDS=100` | Seeded, model-based randomized crash campaign through FUSE |
 | `make diag-recovery` | Recovery-cost diagnostics |
+| `tests/image_test.py --old A --new B roundtrip` | Image interoperability between two binaries (e.g. a Milestone 2 build and this tree): A creates, B checks and extends, A checks |
 | `make check` / `make check-fuse` | All unit-level / all FUSE-level targets above |
 | `make docker-check [PLATFORM=linux/amd64]` | `check` and `check-fuse` in a fresh container copy |
 

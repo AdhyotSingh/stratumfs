@@ -5,11 +5,11 @@ on an append-only device ([device.md](device.md)). Nothing is updated in
 place. Each mutating operation stages new blocks and then publishes a
 complete new metadata snapshot with one final append.
 
-> Status: this describes the implementation as of Milestone 2, still a
-> single source file `src/stratumfs.c`. Failure semantics, the recovery
+> Status: Milestone 3. The code is organized in modules described in
+> [architecture.md](architecture.md). Failure semantics, the recovery
 > policy and measured recovery costs are in [reliability.md](reliability.md).
-> Planned changes (portable serialization, sorted extents, caching,
-> modularization) are noted where relevant.
+> Planned changes (portable serialization, sorted extents, caching) are
+> noted where relevant.
 
 ## Block types
 
