@@ -27,7 +27,8 @@
  * Usage: fsbench [-o out.json] [-r reps] [-c cache-mib-list] [-w groups] [-q]
  *   -c "0,16,64"  cache capacities for the cache-sensitive workloads
  *                 (values > 0 are skipped for revisions without a cache)
- *   -w "file,frag" only these workload groups: file, frag, ws, meta, mount
+ *   -w "file,frag" only these workload groups: file, frag, ws, meta, mount,
+ *                 scale
  *   -q            quick smoke run with small sizes
  */
 #define _POSIX_C_SOURCE 200809L
@@ -57,7 +58,7 @@ static int first_run = 1, quick;
 static unsigned reps = 5;
 static uint64_t caches[8] = {0};
 static unsigned ncaches = 1;
-static const char *groups = "file,frag,ws,meta,mount";
+static const char *groups = "file,frag,ws,meta,mount,scale";
 static int group(const char *g)
 {
     size_t n = strlen(g);
@@ -518,6 +519,37 @@ static void w_mount(unsigned rep)
     }
 }
 
+/* Metadata scaling: the cost of one small mutation as the live namespace
+ * grows. Every mutation re-serializes the whole snapshot, so latency and
+ * bytes appended per operation grow with the number of live nodes. */
+static void w_scale(unsigned rep)
+{
+    uint64_t sizes[] = {100, 1000, 10000};
+    const char *names[] = {"scale_create", "scale_utimens"};
+    for (int i = 0; i < 3; i++) {
+        if (quick && sizes[i] > 1000) continue;
+        fresh(0);
+        CHECK(ba_fixture_files(sizes[i]) == 0);
+        unsigned n = quick ? 20 : 200;
+        for (int k = 0; k < 2; k++) {
+            Run r;
+            run_begin(&r, names[k], rep, 0);
+            snprintf(r.params, sizeof r.params, "\"live_files\": %" PRIu64 ", \"ops\": %u", sizes[i], n);
+            for (unsigned j = 0; j < n; j++) {
+                char name[32];
+                snprintf(name, sizeof name, "/new-%05u", j);
+                struct fuse_file_info fi = {0};
+                double t = now_us();
+                int x = k ? op->utimens(name, NULL, NULL) : op->create(name, 0644, &fi);
+                sample(&r, now_us() - t);
+                CHECK(x == 0);
+                if (!k) CHECK(op->release(name, &fi) == 0);
+            }
+            run_end(&r);
+        }
+    }
+}
+
 static int cache_supported(uint64_t mib)
 {
     if (!mib) return 1;
@@ -576,6 +608,7 @@ int main(int argc, char **argv)
         }
         if (group("meta")) w_metadata(rep);
         if (group("mount")) w_mount(rep);
+        if (group("scale")) w_scale(rep);
     }
     ba_unmount();
     unlink(image);

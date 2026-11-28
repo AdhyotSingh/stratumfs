@@ -1,0 +1,134 @@
+{
+ "environment": {
+  "machine": "aarch64",
+  "kernel": "7.0.14-linuxkit",
+  "python": "3.11.2"
+ },
+ "seed": 537,
+ "units": "bytes and milliseconds",
+ "runs": [
+  {
+   "workload": "one sequential 1 MiB write",
+   "fault_rate": 0,
+   "data_written": 1048576,
+   "image_bytes": 1116080,
+   "amplification": 1.064,
+   "mount": {
+    "median_ms": 1.779,
+    "samples_ms": [
+     1.849,
+     1.685,
+     1.811,
+     1.573,
+     1.595,
+     1.779,
+     1.827
+    ]
+   }
+  },
+  {
+   "workload": "4096-byte overwrite",
+   "overwrites": 10,
+   "fault_rate": 0,
+   "live_file_bytes": 4096,
+   "data_written": 45056,
+   "image_bytes": 725968,
+   "amplification": 16.113,
+   "mount": {
+    "median_ms": 1.578,
+    "samples_ms": [
+     1.562,
+     1.665,
+     1.769,
+     1.537,
+     1.578,
+     1.567,
+     1.68
+    ]
+   }
+  },
+  {
+   "workload": "4096-byte overwrite",
+   "overwrites": 4000,
+   "fault_rate": 0,
+   "live_file_bytes": 4096,
+   "data_written": 16388096,
+   "image_bytes": 263810608,
+   "amplification": 16.098,
+   "mount": {
+    "median_ms": 1.742,
+    "samples_ms": [
+     2.139,
+     1.786,
+     1.717,
+     1.742,
+     1.669,
+     1.791,
+     1.601
+    ]
+   }
+  },
+  {
+   "workload": "one sequential 1 MiB write",
+   "fault_rate": 0.4,
+   "data_written": 1048576,
+   "image_bytes": 1519456,
+   "amplification": 1.449,
+   "mount": {
+    "median_ms": 1.915,
+    "samples_ms": [
+     2.224,
+     1.709,
+     1.863,
+     1.808,
+     1.993,
+     2.004,
+     1.915
+    ]
+   }
+  },
+  {
+   "workload": "4096-byte overwrite",
+   "overwrites": 10,
+   "fault_rate": 0.4,
+   "live_file_bytes": 4096,
+   "data_written": 45056,
+   "image_bytes": 819232,
+   "amplification": 18.183,
+   "mount": {
+    "median_ms": 1.73,
+    "samples_ms": [
+     1.714,
+     1.799,
+     1.73,
+     1.611,
+     1.763,
+     1.808,
+     1.595
+    ]
+   }
+  },
+  {
+   "workload": "4096-byte overwrite",
+   "overwrites": 4000,
+   "fault_rate": 0.4,
+   "live_file_bytes": 4096,
+   "data_written": 16388096,
+   "image_bytes": 350361272,
+   "amplification": 21.379,
+   "mount": {
+    "median_ms": 1.754,
+    "samples_ms": [
+     1.915,
+     1.754,
+     1.839,
+     1.619,
+     1.79,
+     1.649,
+     1.593
+    ]
+   }
+  }
+ ],
+ "revision": "172749f"
+}
