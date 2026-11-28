@@ -246,6 +246,28 @@ static void integrity_test(void)
     CHECK(fs_close() == 0);
 }
 
+/* Blocks that verify at the device level but are not one whole DATA chunk
+ * (a META block; a DATA block of the wrong length) fail and are never
+ * admitted, however often they are read. */
+static void wrong_block_test(void)
+{
+    make_image(image);
+    mount_cached(image, 1);
+    uint64_t meta, shortdata;
+    CHECK(store_append(fs_store(), META, fs_committed(), NONE, fill('M'), PAYLOAD, &meta) == 0);
+    CHECK(store_append(fs_store(), DATA, fs_committed(), NONE, fill('S'), PAYLOAD - 1, &shortdata) == 0);
+    unsigned char out[PAYLOAD];
+    for (int i = 0; i < 3; i++) {
+        CHECK(store_read_data(fs_store(), meta, out) == -EIO);
+        CHECK(store_read_data(fs_store(), shortdata, out) == -EIO);
+        CHECK(store_read_data(fs_store(), UINT64_C(1) << 40, out) == -EIO);   /* no block there */
+    }
+    cache_stats_t cs = cstats();
+    CHECK(cs.entries == 0 && cs.admissions == 0 && cs.misses == 9 && cs.hits == 0);
+    CHECK(fs_close() == 0);
+    unlink(image);
+}
+
 /* 14. Two device instances, identical offsets, different contents. */
 static void isolation_test(void)
 {
@@ -298,8 +320,15 @@ static void invalidation_test(void)
     CHECK(fs_mkdir("/x", 0755) == -EIO && fs_degraded() && store_poisoned(fs_store()));
     cache_stats_t cs;
     CHECK(!store_cache_stats(fs_store(), &cs));         /* dropped */
+    /* Caching stays off for the rest of the instance: repeated reads of the
+     * same and of other blocks all go to the device, and none re-creates or
+     * repopulates a cache. */
     uint64_t r0 = dev().reads;
-    CHECK(read_byte(0, &b) > 0 && b == 'A' && dev().reads - r0 == 2);
+    for (int i = 0; i < 4; i++) {
+        CHECK(read_byte(0, &b) > 0 && b == 'A');
+        CHECK(read_byte(2 * PAYLOAD, &b) > 0 && b == 'C');
+    }
+    CHECK(dev().reads - r0 == 16 && !store_cache_stats(fs_store(), &cs));
     CHECK(fs_mkdir("/y", 0755) == -EROFS);             /* no mutation through the cache */
     fs_close();
 
@@ -310,7 +339,11 @@ static void invalidation_test(void)
     CHECK(fs_fsync("/f", 0, NULL) == -EIO && fs_degraded());
     CHECK(!store_cache_stats(fs_store(), &cs));
     r0 = dev().reads;
-    CHECK(read_byte(0, &b) > 0 && b == 'A' && dev().reads - r0 == 2);
+    for (int i = 0; i < 4; i++) {
+        CHECK(read_byte(0, &b) > 0 && b == 'A');
+        CHECK(read_byte(2 * PAYLOAD, &b) > 0 && b == 'C');
+    }
+    CHECK(dev().reads - r0 == 16 && !store_cache_stats(fs_store(), &cs));
     fs_close();
     /* After the remount the cache is back, empty. */
     mount_cached(image, 1);
@@ -343,6 +376,8 @@ int main(void)
     printf("ok   disabled by default, miss then hit, holes, overwrite, failed transaction, close, remount\n");
     integrity_test();
     printf("ok   only verified blocks admitted; corruption after admission is served from the cache (documented), detected uncached\n");
+    wrong_block_test();
+    printf("ok   META blocks, wrong-length DATA and missing blocks fail and are never admitted\n");
     isolation_test();
     printf("ok   two device instances with equal offsets and different contents\n");
     invalidation_test();

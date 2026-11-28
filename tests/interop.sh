@@ -41,27 +41,38 @@ run() {
         B=/tmp/w/build/stratumfs M2B=/tmp/m2/build/stratumfs T=/tmp/w/tests/image_test.py D=/tmp/w/build/snapshot_tool
         echo "[$(uname -m)] $1"; eval "$1"' sh "$*"
 }
+# step FILE PLATFORM COMMAND: run, keep the output in FILE, show it, and
+# stop the whole script if the step fails (no pipeline may hide a status).
+step() {
+    f=$1; shift
+    if run "$@" > "$f" 2>&1; then cat "$f"; else cat "$f"; echo "FAIL: step on $1 failed"; exit 1; fi
+}
 digest() { grep '^format' "$1" | sed 's/ canonical.*//'; }
+# same_digest A B: both steps printed a digest, and they are equal.
+same_digest() {
+    da=$(digest "$1"); db=$(digest "$2")
+    [ -n "$da" ] && [ -n "$db" ] && [ "$da" = "$db" ]
+}
 
 for dir in "linux/arm64 linux/amd64" "linux/amd64 linux/arm64"; do
     set -- $dir
     a=$1 b=$2 i=/out/$(echo "$a" | tr / _)-to-$(echo "$b" | tr / _).img
-    run "$a" "python3 \$T --binary \$B --image $i create && python3 \$T --binary \$B --image $i check created && \$D $i" | tee "$OUT/s1a"
-    run "$b" "python3 \$T --binary \$B --image $i check created && \$D $i" | tee "$OUT/s1b"
-    [ "$(digest "$OUT/s1a")" = "$(digest "$OUT/s1b")" ] || { echo "FAIL: snapshot digests differ ($a, $b)"; exit 1; }
-    run "$b" "python3 \$T --binary \$B --image $i modify && python3 \$T --binary \$B --image $i check modified && \$D $i" | tee "$OUT/s2b"
-    run "$a" "python3 \$T --binary \$B --image $i check modified && \$D $i" | tee "$OUT/s2a"
-    [ "$(digest "$OUT/s2a")" = "$(digest "$OUT/s2b")" ] || { echo "FAIL: snapshot digests differ ($b, $a)"; exit 1; }
+    step "$OUT/s1a" "$a" "python3 \$T --binary \$B --image $i create && python3 \$T --binary \$B --image $i check created && \$D $i"
+    step "$OUT/s1b" "$b" "python3 \$T --binary \$B --image $i check created && \$D $i"
+    same_digest "$OUT/s1a" "$OUT/s1b" || { echo "FAIL: snapshot digests missing or different ($a, $b)"; exit 1; }
+    step "$OUT/s2b" "$b" "python3 \$T --binary \$B --image $i modify && python3 \$T --binary \$B --image $i check modified && \$D $i"
+    step "$OUT/s2a" "$a" "python3 \$T --binary \$B --image $i check modified && \$D $i"
+    same_digest "$OUT/s2a" "$OUT/s2b" || { echo "FAIL: snapshot digests missing or different ($b, $a)"; exit 1; }
     echo "ok   $a -> $b -> $a: identical state and snapshot digests"
 done
 
 for p in linux/arm64 linux/amd64; do
-    run "$p" 'gcc -std=c11 -O2 -D_FILE_OFFSET_BITS=64 -I/tmp/m2/src -I/tmp/m2/device $(pkg-config fuse3 --cflags) -o /tmp/m2check /tmp/w/tests/m2_encoder_check.c /tmp/m2/device/strand.c $(pkg-config fuse3 --libs) && /tmp/m2check'
+    step "$OUT/m2check" "$p" 'gcc -std=c11 -O2 -D_FILE_OFFSET_BITS=64 -I/tmp/m2/src -I/tmp/m2/device $(pkg-config fuse3 --cflags) -o /tmp/m2check /tmp/w/tests/m2_encoder_check.c /tmp/m2/device/strand.c $(pkg-config fuse3 --libs) && /tmp/m2check'
 done
 
 i=/out/m2-arm64-to-m3-amd64.img
-run linux/arm64 "python3 \$T --binary \$M2B --image $i create && python3 \$T --binary \$M2B --image $i check created"
-run linux/amd64 "python3 \$T --binary \$B --image $i check created && python3 \$T --binary \$B --image $i modify && python3 \$T --binary \$B --image $i check modified"
-run linux/arm64 "python3 \$T --binary \$M2B --image $i check modified"
+step "$OUT/m2a" linux/arm64 "python3 \$T --binary \$M2B --image $i create && python3 \$T --binary \$M2B --image $i check created"
+step "$OUT/m2b" linux/amd64 "python3 \$T --binary \$B --image $i check created && python3 \$T --binary \$B --image $i modify && python3 \$T --binary \$B --image $i check modified"
+step "$OUT/m2c" linux/arm64 "python3 \$T --binary \$M2B --image $i check modified"
 echo "ok   Milestone 2 (arm64) -> this tree (amd64) -> Milestone 2 (arm64)"
 echo "PASS: interoperability"
