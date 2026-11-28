@@ -5,11 +5,10 @@ on an append-only device ([device.md](device.md)). Nothing is updated in
 place. Each mutating operation stages new blocks and then publishes a
 complete new metadata snapshot with one final append.
 
-> Status: Milestone 3. The code is organized in modules described in
-> [architecture.md](architecture.md). Failure semantics, the recovery
-> policy and measured recovery costs are in [reliability.md](reliability.md).
-> Planned changes (portable serialization, sorted extents, caching) are
-> noted where relevant.
+> The code is organized in modules described in
+> [architecture.md](architecture.md); byte layouts are in
+> [format.md](format.md). Failure semantics, the recovery policy and measured
+> recovery costs are in [reliability.md](reliability.md).
 
 ## Block types
 
@@ -257,4 +256,5 @@ Details and the full failure matrix:
 * **No reclamation.** History is never reclaimed; the image only grows.
 * **Single-threaded.** FUSE runs with `-s`.
 
-Measurement and mitigation of these costs are the subject of Milestones 3–4.
+Measured costs, including write amplification and metadata scaling, are in
+[performance.md](performance.md).
