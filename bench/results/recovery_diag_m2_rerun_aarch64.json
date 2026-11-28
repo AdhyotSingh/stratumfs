@@ -1,0 +1,733 @@
+{
+ "note": "Milestone 2 recovery diagnostics; warm page cache; 7 samples per row",
+ "rows": [
+  {
+   "experiment": "garbage",
+   "G": 0,
+   "image_bytes": 76968,
+   "samples": 7,
+   "discovery_us": {
+    "median": 8.5,
+    "min": 5.8,
+    "max": 15.7
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 55.0,
+    "min": 53.4,
+    "max": 69.2
+   }
+  },
+  {
+   "experiment": "garbage",
+   "G": 64,
+   "image_bytes": 77032,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.9,
+    "min": 5.4,
+    "max": 8.5
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 64,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.9,
+    "min": 52.9,
+    "max": 59.9
+   }
+  },
+  {
+   "experiment": "garbage",
+   "G": 4096,
+   "image_bytes": 81064,
+   "samples": 7,
+   "discovery_us": {
+    "median": 9.7,
+    "min": 8.3,
+    "max": 14.4
+   },
+   "discovery_reads": 4,
+   "discovery_bytes_read": 12368,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 4096,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 54.5,
+    "min": 53.1,
+    "max": 72.1
+   }
+  },
+  {
+   "experiment": "garbage",
+   "G": 65536,
+   "image_bytes": 142504,
+   "samples": 7,
+   "discovery_us": {
+    "median": 46.7,
+    "min": 45.3,
+    "max": 70.2
+   },
+   "discovery_reads": 7,
+   "discovery_bytes_read": 127056,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 65536,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.1,
+    "min": 52.8,
+    "max": 54.2
+   }
+  },
+  {
+   "experiment": "garbage",
+   "G": 1048576,
+   "image_bytes": 1125544,
+   "samples": 7,
+   "discovery_us": {
+    "median": 615.9,
+    "min": 599.5,
+    "max": 821.9
+   },
+   "discovery_reads": 12,
+   "discovery_bytes_read": 1125560,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 1048576,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.2,
+    "min": 52.9,
+    "max": 66.5
+   }
+  },
+  {
+   "experiment": "garbage",
+   "G": 8388608,
+   "image_bytes": 8465576,
+   "samples": 7,
+   "discovery_us": {
+    "median": 5069.6,
+    "min": 4956.8,
+    "max": 5489.2
+   },
+   "discovery_reads": 40,
+   "discovery_bytes_read": 8465592,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 8388608,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.3,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 54.0,
+    "min": 53.1,
+    "max": 56.2
+   }
+  },
+  {
+   "experiment": "garbage",
+   "G": 33554432,
+   "image_bytes": 33631400,
+   "samples": 7,
+   "discovery_us": {
+    "median": 25681.5,
+    "min": 24255.9,
+    "max": 27623.5
+   },
+   "discovery_reads": 136,
+   "discovery_bytes_read": 33631416,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 33554432,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 3.5,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 59.9,
+    "min": 57.0,
+    "max": 67.8
+   }
+  },
+  {
+   "experiment": "garbage-adv",
+   "G": 64,
+   "image_bytes": 77032,
+   "samples": 7,
+   "discovery_us": {
+    "median": 8.3,
+    "min": 6.7,
+    "max": 10.3
+   },
+   "discovery_reads": 4,
+   "discovery_bytes_read": 8272,
+   "discovery_candidates": 5,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 64,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.7,
+    "min": 53.1,
+    "max": 63.2
+   }
+  },
+  {
+   "experiment": "garbage-adv",
+   "G": 4096,
+   "image_bytes": 81064,
+   "samples": 7,
+   "discovery_us": {
+    "median": 59.2,
+    "min": 57.2,
+    "max": 71.8
+   },
+   "discovery_reads": 5,
+   "discovery_bytes_read": 85208,
+   "discovery_candidates": 509,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 4096,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.3,
+    "min": 52.8,
+    "max": 66.0
+   }
+  },
+  {
+   "experiment": "garbage-adv",
+   "G": 65536,
+   "image_bytes": 142504,
+   "samples": 7,
+   "discovery_us": {
+    "median": 787.1,
+    "min": 776.0,
+    "max": 803.9
+   },
+   "discovery_reads": 6,
+   "discovery_bytes_read": 285024,
+   "discovery_candidates": 8189,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 65536,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.1,
+    "min": 52.8,
+    "max": 54.8
+   }
+  },
+  {
+   "experiment": "garbage-adv",
+   "G": 1048576,
+   "image_bytes": 1125544,
+   "samples": 7,
+   "discovery_us": {
+    "median": 12319.3,
+    "min": 12250.6,
+    "max": 12408.0
+   },
+   "discovery_reads": 12,
+   "discovery_bytes_read": 2105424,
+   "discovery_candidates": 131069,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 1048576,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.3,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.4,
+    "min": 53.1,
+    "max": 55.3
+   }
+  },
+  {
+   "experiment": "garbage-adv",
+   "G": 8388608,
+   "image_bytes": 8465576,
+   "samples": 7,
+   "discovery_us": {
+    "median": 98695.2,
+    "min": 98105.4,
+    "max": 99314.3
+   },
+   "discovery_reads": 68,
+   "discovery_bytes_read": 16785488,
+   "discovery_candidates": 1048573,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 8388608,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.8,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 59.0,
+    "min": 56.7,
+    "max": 61.3
+   }
+  },
+  {
+   "experiment": "garbage-adv",
+   "G": 33554432,
+   "image_bytes": 33631400,
+   "samples": 7,
+   "discovery_us": {
+    "median": 407691.0,
+    "min": 404119.5,
+    "max": 422477.6
+   },
+   "discovery_reads": 261,
+   "discovery_bytes_read": 67194072,
+   "discovery_candidates": 4194301,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 33554432,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 4.4,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 63.6,
+    "min": 61.0,
+    "max": 67.4
+   }
+  },
+  {
+   "experiment": "garbage-forged",
+   "G": 1048576,
+   "image_bytes": 1113576,
+   "samples": 7,
+   "discovery_us": {
+    "median": 3487.0,
+    "min": 3434.5,
+    "max": 3576.8
+   },
+   "discovery_reads": 23,
+   "discovery_bytes_read": 1577360,
+   "discovery_candidates": 12801,
+   "discovery_verified": 9,
+   "discovery_overlaps": 12792,
+   "tail_bytes": 1036608,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 55.1,
+    "min": 53.7,
+    "max": 64.4
+   }
+  },
+  {
+   "experiment": "garbage-forged",
+   "G": 8388608,
+   "image_bytes": 8369832,
+   "samples": 7,
+   "discovery_us": {
+    "median": 27924.1,
+    "min": 27350.4,
+    "max": 28415.3
+   },
+   "discovery_reads": 163,
+   "discovery_bytes_read": 12589648,
+   "discovery_candidates": 102401,
+   "discovery_verified": 65,
+   "discovery_overlaps": 102336,
+   "tail_bytes": 8292864,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.3,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 58.3,
+    "min": 54.5,
+    "max": 63.8
+   }
+  },
+  {
+   "experiment": "garbage-forged",
+   "G": 33554432,
+   "image_bytes": 33507576,
+   "samples": 7,
+   "discovery_us": {
+    "median": 112332.0,
+    "min": 111868.0,
+    "max": 114551.0
+   },
+   "discovery_reads": 648,
+   "discovery_bytes_read": 50739360,
+   "discovery_candidates": 412801,
+   "discovery_verified": 259,
+   "discovery_overlaps": 412542,
+   "tail_bytes": 33430608,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 3.0,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 62.0,
+    "min": 61.2,
+    "max": 65.5
+   }
+  },
+  {
+   "experiment": "history",
+   "ops": 0,
+   "image_bytes": 76968,
+   "samples": 7,
+   "discovery_us": {
+    "median": 7.4,
+    "min": 6.1,
+    "max": 14.0
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 54.5,
+    "min": 53.6,
+    "max": 65.0
+   }
+  },
+  {
+   "experiment": "history",
+   "ops": 1000,
+   "image_bytes": 11796728,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.1,
+    "min": 4.9,
+    "max": 22.2
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 54.3,
+    "min": 53.5,
+    "max": 66.4
+   }
+  },
+  {
+   "experiment": "history",
+   "ops": 5000,
+   "image_bytes": 58675768,
+   "samples": 7,
+   "discovery_us": {
+    "median": 5.1,
+    "min": 4.8,
+    "max": 32.1
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 53.7,
+    "min": 53.5,
+    "max": 62.2
+   }
+  },
+  {
+   "experiment": "history",
+   "ops": 20000,
+   "image_bytes": 234472168,
+   "samples": 7,
+   "discovery_us": {
+    "median": 5.8,
+    "min": 5.2,
+    "max": 63.5
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 55.2,
+    "min": 54.0,
+    "max": 77.4
+   }
+  },
+  {
+   "experiment": "live-meta",
+   "files": 10,
+   "image_bytes": 67248,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.7,
+    "min": 4.8,
+    "max": 18.0
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 1424,
+   "reconstruction_us": {
+    "median": 7.5,
+    "min": 6.8,
+    "max": 9.3
+   }
+  },
+  {
+   "experiment": "live-meta",
+   "files": 100,
+   "image_bytes": 76968,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.9,
+    "min": 5.0,
+    "max": 12.3
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 11144,
+   "reconstruction_us": {
+    "median": 54.8,
+    "min": 53.9,
+    "max": 57.5
+   }
+  },
+  {
+   "experiment": "live-meta",
+   "files": 1000,
+   "image_bytes": 174248,
+   "samples": 7,
+   "discovery_us": {
+    "median": 5.6,
+    "min": 5.2,
+    "max": 69.5
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 2,
+   "meta_bytes_read": 108424,
+   "reconstruction_us": {
+    "median": 567.7,
+    "min": 554.1,
+    "max": 569.8
+   }
+  },
+  {
+   "experiment": "live-meta",
+   "files": 10000,
+   "image_bytes": 1147448,
+   "samples": 7,
+   "discovery_us": {
+    "median": 7.7,
+    "min": 5.9,
+    "max": 10.8
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 17,
+   "meta_bytes_read": 1081624,
+   "reconstruction_us": {
+    "median": 5837.5,
+    "min": 5752.5,
+    "max": 6211.5
+   }
+  },
+  {
+   "experiment": "live-meta",
+   "files": 50000,
+   "image_bytes": 5472728,
+   "samples": 7,
+   "discovery_us": {
+    "median": 21.2,
+    "min": 14.8,
+    "max": 23.6
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.4,
+   "meta_pages": 83,
+   "meta_bytes_read": 5406904,
+   "reconstruction_us": {
+    "median": 32623.5,
+    "min": 31159.5,
+    "max": 34584.6
+   }
+  },
+  {
+   "experiment": "extents",
+   "E": 1000,
+   "image_bytes": 84576,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.8,
+    "min": 5.4,
+    "max": 19.3
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 1,
+   "meta_bytes_read": 17408,
+   "reconstruction_us": {
+    "median": 103.7,
+    "min": 102.9,
+    "max": 116.8
+   }
+  },
+  {
+   "experiment": "extents",
+   "E": 10000,
+   "image_bytes": 228736,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.6,
+    "min": 5.3,
+    "max": 9.5
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 3,
+   "meta_bytes_read": 161568,
+   "reconstruction_us": {
+    "median": 1059.0,
+    "min": 1032.5,
+    "max": 1130.4
+   }
+  },
+  {
+   "experiment": "extents",
+   "E": 100000,
+   "image_bytes": 1670496,
+   "samples": 7,
+   "discovery_us": {
+    "median": 6.8,
+    "min": 6.5,
+    "max": 9.8
+   },
+   "discovery_reads": 3,
+   "discovery_bytes_read": 4176,
+   "discovery_candidates": 1,
+   "discovery_verified": 1,
+   "discovery_overlaps": 0,
+   "tail_bytes": 0,
+   "root_lookup_reads": 2,
+   "root_lookup_us_median": 2.2,
+   "meta_pages": 25,
+   "meta_bytes_read": 1603328,
+   "reconstruction_us": {
+    "median": 12965.4,
+    "min": 12591.6,
+    "max": 13201.2
+   }
+  }
+ ]
+}

@@ -93,8 +93,9 @@ Emulated amd64 timings are not reported: QEMU emulation dominates them.
 
 ## Milestone 2 baseline
 
-Raw results: `bench/results/m2_baseline_aarch64.json` (5 repetitions).
-Comparisons with later revisions are added below as they are measured.
+Raw results: `bench/results/m2_baseline_aarch64.json` (5 repetitions,
+measured before any Milestone 3 change). The comparison below re-measures
+Milestone 2 in the same session as every later revision.
 
 ## Extent indexing
 
@@ -203,3 +204,284 @@ admission is detected exactly as without the cache, every time.
 | `bypasses` | admissions skipped (allocation failure, or a capacity below one block) |
 | `entries`, `bytes`, `peak_bytes` | current and peak cached payload |
 | `overhead_bytes` | entry headers and hash table |
+
+## Milestone 3 comparison
+
+All revisions were measured in **one session**, one after another, with the
+same harness, compiler and flags (`bench/compare.sh -a "-r 5 -c 0,16,64"
+m2=05708c3 m31=1dfb332 m32=bf01595 m33=d52e64e m34=7692891`). Native arm64,
+warm host page cache, no `--sync`, 5 repetitions; cells are the median of
+the per-repetition values with the min–max range. Raw runs:
+`bench/results/m3_comparison_aarch64.json` (`bench/summarize.py
+bench/results/m3_comparison_aarch64.json:m2 ...:m34 --metric p50` prints
+any metric). Columns: M2 = 05708c3; M3.1 modular; M3.2 portable
+serialization; M3.3 sorted extents; M3.4 = final, cache disabled.
+
+These are **in-process filesystem-level** measurements (no kernel, no FUSE
+transport). End-to-end FUSE results follow separately. Differences of 1–2 %
+are within run-to-run variation (compare the ranges).
+
+### Sequential and random I/O
+
+Throughput, MiB/s:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| seq_write 1 MiB | 131 [129–132] | 131 [129–132] | 129 [79.8–132] | 129 [125–130] | 131 [124–132] | 0.01 (+0.0%) |
+| seq_write 16 MiB | 124 [117–126] | 125 [123–126] | 123 [118–125] | 123 [120–124] | 122 [119–125] | -1.50 (-1.2%) |
+| seq_read 1 MiB | 177 [175–178] | 177 [176–178] | 175 [106–178] | 176 [175–177] | 177 [175–178] | 0.46 (+0.3%) |
+| seq_read 16 MiB | 172 [168–176] | 176 [169–176] | 171 [169–176] | 172 [170–175] | 172 [142–175] | 0.67 (+0.4%) |
+| rand_read_aligned 16 MiB | 15.5 [15.4–15.6] | 15.5 [15.1–15.7] | 15.5 [15.1–15.6] | 15.3 [15.1–15.7] | 15.5 [15.2–15.7] | -0.03 (-0.2%) |
+| rand_read_unaligned 16 MiB | 29.2 [28.6–29.2] | 29.3 [29.0–29.5] | 29.3 [27.8–29.4] | 29.2 [28.4–29.5] | 28.9 [27.4–29.5] | -0.30 (-1.0%) |
+| rand_overwrite 16 MiB | 7.02 [5.70–7.08] | 7.15 [7.05–7.27] | 6.84 [6.62–7.08] | 6.95 [6.70–7.06] | 7.00 [4.73–7.05] | -0.01 (-0.2%) |
+
+Median latency, µs:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| seq_write 16 MiB | 1,008 [994–1,038] | 1000 [990–1,006] | 1,012 [1,003–1,056] | 1,012 [1,010–1,027] | 1,016 [1,004–1,033] | 8.71 (+0.9%) |
+| seq_read 16 MiB | 720 [711–722] | 710 [709–715] | 715 [711–726] | 718 [715–724] | 717 [715–822] | -2.75 (-0.4%) |
+| rand_read_aligned 16 MiB | 235 [235–237] | 235 [233–238] | 234 [234–238] | 238 [233–239] | 235 [233–238] | -0.38 (-0.2%) |
+| rand_read_unaligned 16 MiB | 237 [236–240] | 236 [234–238] | 236 [235–246] | 237 [234–240] | 237 [234–240] | 0.17 (+0.1%) |
+| rand_overwrite 16 MiB | 518 [518–583] | 508 [500–515] | 526 [512–545] | 519 [514–528] | 518 [515–865] | 0.42 (+0.1%) |
+
+p99 latency, µs:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| rand_read_aligned 16 MiB | 480 [480–483] | 481 [476–492] | 478 [477–491] | 493 [475–514] | 483 [475–494] | 2.58 (+0.5%) |
+| rand_overwrite 16 MiB | 1,037 [1,017–1,702] | 1,007 [985–1,024] | 1,048 [1,026–1,154] | 1,026 [1,019–1,113] | 1,030 [1,020–1,932] | -6.67 (-0.6%) |
+
+Sequential and random I/O on ordinary files is unchanged (within ±1.5 %):
+it is dominated by reading and checksumming whole 64 KiB blocks (a 4 KiB
+random read costs ≈ 235 µs, read amplification ≈ 16) and, for writes, by
+whole-chunk rewrites and full-snapshot commits.
+
+### Fragmented and sparse files (E extents, holes between)
+
+Median latency, µs:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| frag_random_read E=10 | 231 [231–231] | 230 [230–230] | 230 [230–230] | 230 [230–230] | 230 [230–230] | -1.50 (-0.6%) |
+| frag_random_read E=1,000 | 231 [231–231] | 230 [230–230] | 230 [230–230] | 230 [230–230] | 230 [230–230] | -1.54 (-0.7%) |
+| frag_random_read E=10,000 | 231 [231–231] | 231 [230–231] | 231 [230–231] | 230 [188–230] | 230 [230–230] | -1.29 (-0.6%) |
+| frag_random_read E=100,000 | 238 [237–241] | 236 [236–237] | 236 [235–236] | 230 [230–231] | 230 [230–232] | -7.92 (-3.3%) |
+| frag_boundary_read E=10 | 233 [233–235] | 232 [232–232] | 232 [232–232] | 232 [231–233] | 232 [232–232] | -1.62 (-0.7%) |
+| frag_boundary_read E=1,000 | 234 [234–235] | 234 [234–235] | 233 [233–235] | 234 [232–237] | 234 [232–241] | -0.42 (-0.2%) |
+| frag_boundary_read E=10,000 | 240 [240–242] | 240 [239–240] | 240 [239–242] | 234 [233–238] | 234 [232–239] | -6.88 (-2.9%) |
+| frag_boundary_read E=100,000 | 308 [304–309] | 306 [304–308] | 304 [303–307] | 234 [233–238] | 236 [233–244] | -72.6 (-23.6%) |
+| frag_write_into_hole E=10 | 258 [257–274] | 258 [253–261] | 258 [253–262] | 260 [256–263] | 260 [258–267] | 2.33 (+0.9%) |
+| frag_write_into_hole E=1,000 | 324 [320–325] | 325 [322–326] | 326 [318–332] | 329 [327–334] | 331 [326–349] | 7.58 (+2.3%) |
+| frag_write_into_hole E=10,000 | 889 [886–956] | 894 [892–897] | 920 [912–927] | 927 [916–934] | 932 [926–1,007] | 42.5 (+4.8%) |
+| frag_write_into_hole E=100,000 | 6,534 [6,479–6,600] | 6,492 [6,472–6,647] | 6,946 [6,914–7,567] | 6,956 [6,881–7,506] | 7,016 [6,882–7,727] | 482 (+7.4%) |
+| frag_write_replace E=10 | 258 [253–261] | 255 [254–261] | 259 [252–263] | 259 [257–261] | 261 [258–264] | 3.08 (+1.2%) |
+| frag_write_replace E=1,000 | 325 [323–327] | 324 [321–327] | 328 [321–336] | 330 [328–341] | 332 [325–343] | 6.42 (+2.0%) |
+| frag_write_replace E=10,000 | 893 [879–952] | 882 [872–896] | 927 [909–934] | 931 [913–955] | 922 [920–960] | 28.9 (+3.2%) |
+| frag_write_replace E=100,000 | 6,616 [6,460–6,697] | 6,462 [6,443–6,534] | 6,970 [6,879–7,568] | 7,059 [7,034–7,468] | 7,104 [7,002–9,124] | 488 (+7.4%) |
+
+p99 latency, µs:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| frag_random_read E=10 | 248 [244–280] | 247 [240–249] | 249 [244–317] | 278 [245–327] | 251 [244–313] | 3.04 (+1.2%) |
+| frag_random_read E=1,000 | 244 [241–249] | 248 [245–277] | 252 [244–256] | 271 [247–291] | 245 [244–253] | 0.92 (+0.4%) |
+| frag_random_read E=10,000 | 250 [249–258] | 252 [250–255] | 253 [247–264] | 251 [246–389] | 252 [242–253] | 2.04 (+0.8%) |
+| frag_random_read E=100,000 | 323 [318–334] | 317 [316–322] | 318 [316–320] | 315 [247–340] | 268 [244–336] | -54.7 (-16.9%) |
+| frag_boundary_read E=10 | 251 [248–327] | 252 [252–272] | 254 [246–310] | 265 [251–308] | 256 [248–337] | 4.12 (+1.6%) |
+| frag_boundary_read E=1,000 | 250 [246–252] | 253 [250–258] | 266 [250–291] | 275 [245–314] | 277 [247–467] | 27.6 (+11.1%) |
+| frag_boundary_read E=10,000 | 255 [252–288] | 262 [251–291] | 274 [254–334] | 282 [253–336] | 287 [249–1,302] | 31.6 (+12.4%) |
+| frag_boundary_read E=100,000 | 352 [331–372] | 341 [338–373] | 334 [332–371] | 264 [255–378] | 320 [247–354] | -32.0 (-9.1%) |
+| frag_write_into_hole E=10 | 325 [305–458] | 330 [283–2,142] | 351 [319–424] | 326 [308–353] | 345 [330–445] | 19.7 (+6.0%) |
+| frag_write_into_hole E=1,000 | 396 [376–418] | 374 [350–1,420] | 380 [370–450] | 422 [396–452] | 377 [364–606] | -19.3 (-4.9%) |
+| frag_write_into_hole E=10,000 | 1,111 [955–1,407] | 1,019 [948–1,029] | 1,006 [974–1,060] | 1,080 [1,012–1,089] | 1,116 [1,010–1,346] | 5.00 (+0.4%) |
+| frag_write_into_hole E=100,000 | 6,822 [6,650–6,899] | 6,594 [6,568–7,264] | 7,463 [7,180–8,025] | 7,412 [7,172–11,714] | 7,716 [7,166–9,744] | 894 (+13.1%) |
+| frag_write_replace E=10 | 287 [272–376] | 281 [274–284] | 296 [274–347] | 277 [271–423] | 294 [279–558] | 7.42 (+2.6%) |
+| frag_write_replace E=1,000 | 455 [340–459] | 415 [357–1,597] | 382 [376–454] | 457 [424–531] | 461 [383–737] | 6.58 (+1.4%) |
+| frag_write_replace E=10,000 | 1,004 [962–1,297] | 929 [888–1,155] | 1,044 [960–1,256] | 1,133 [986–1,465] | 1,074 [951–1,296] | 69.5 (+6.9%) |
+| frag_write_replace E=100,000 | 7,018 [6,668–8,793] | 6,742 [6,552–7,272] | 7,491 [7,451–8,189] | 7,801 [7,505–9,391] | 8,043 [7,486–15,246] | 1,025 (+14.6%) |
+
+Extent-key comparisons per run (2,000 reads; 50 or 20 writes). Milestone 2
+read counts are computed from its array layout for its linear loop
+(`extent_probes_source`: `modeled`); its writes were not modeled:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| frag_random_read E=10 | 16,488 [16,488–16,488] | 16,488 [16,488–16,488] | 16,488 [16,488–16,488] | 9,595 [9,595–9,595] | 9,595 [9,595–9,595] | -6,893 (-41.8%) |
+| frag_random_read E=1,000 | 1,604,948 [1,604,948–1,604,948] | 1,604,948 [1,604,948–1,604,948] | 1,604,948 [1,604,948–1,604,948] | 23,369 [23,369–23,369] | 23,369 [23,369–23,369] | -1,581,579 (-98.5%) |
+| frag_random_read E=10,000 | 16,156,024 [16,156,024–16,156,024] | 16,156,024 [16,156,024–16,156,024] | 16,156,024 [16,156,024–16,156,024] | 30,803 [30,803–30,803] | 30,803 [30,803–30,803] | -16,125,221 (-99.8%) |
+| frag_random_read E=100,000 | 154,289,124 [154,289,124–154,289,124] | 154,289,124 [154,289,124–154,289,124] | 154,289,124 [154,289,124–154,289,124] | 37,051 [37,051–37,051] | 37,051 [37,051–37,051] | -154,252,073 (-100.0%) |
+| frag_boundary_read E=10 | 31,757 [31,757–31,757] | 31,757 [31,757–31,757] | 31,757 [31,757–31,757] | 18,007 [18,007–18,007] | 18,007 [18,007–18,007] | -13,750 (-43.3%) |
+| frag_boundary_read E=1,000 | 3,004,944 [3,004,944–3,004,944] | 3,004,944 [3,004,944–3,004,944] | 3,004,944 [3,004,944–3,004,944] | 43,897 [43,897–43,897] | 43,897 [43,897–43,897] | -2,961,047 (-98.5%) |
+| frag_boundary_read E=10,000 | 30,183,112 [30,183,112–30,183,112] | 30,183,112 [30,183,112–30,183,112] | 30,183,112 [30,183,112–30,183,112] | 57,434 [57,434–57,434] | 57,434 [57,434–57,434] | -30,125,678 (-99.8%) |
+| frag_boundary_read E=100,000 | 301,294,088 [301,294,088–301,294,088] | 301,294,088 [301,294,088–301,294,088] | 301,294,088 [301,294,088–301,294,088] | 70,748 [70,748–70,748] | 70,748 [70,748–70,748] | -301,223,340 (-100.0%) |
+| frag_write_into_hole E=10 | not modeled | 720 [720–720] | 720 [720–720] | 261 [261–261] | 261 [261–261] | - |
+| frag_write_into_hole E=1,000 | not modeled | 51,225 [51,225–51,225] | 51,225 [51,225–51,225] | 551 [551–551] | 551 [551–551] | - |
+| frag_write_into_hole E=10,000 | not modeled | 501,225 [501,225–501,225] | 501,225 [501,225–501,225] | 722 [722–722] | 722 [722–722] | - |
+| frag_write_into_hole E=100,000 | not modeled | 2,000,190 [2,000,190–2,000,190] | 2,000,190 [2,000,190–2,000,190] | 355 [355–355] | 355 [355–355] | - |
+| frag_write_replace E=10 | not modeled | 576 [576–576] | 576 [576–576] | 275 [275–275] | 275 [275–275] | - |
+| frag_write_replace E=1,000 | not modeled | 28,239 [28,239–28,239] | 28,239 [28,239–28,239] | 555 [555–555] | 555 [555–555] | - |
+| frag_write_replace E=10,000 | not modeled | 250,215 [250,215–250,215] | 250,215 [250,215–250,215] | 712 [712–712] | 712 [712–712] | - |
+| frag_write_replace E=100,000 | not modeled | 1,007,104 [1,007,104–1,007,104] | 1,007,104 [1,007,104–1,007,104] | 356 [356–356] | 356 [356–356] | - |
+
+### Metadata operations and mount
+
+Median latency per operation (1,000 operations in one directory), µs:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| create | 215 [205–217] | 208 [204–211] | 208 [200–210] | 214 [204–233] | 204 [203–227] | -10.9 (-5.1%) |
+| rename | 454 [450–458] | 439 [435–445] | 443 [433–460] | 449 [442–458] | 437 [435–446] | -17.6 (-3.9%) |
+| truncate | 431 [419–437] | 415 [408–419] | 414 [407–437] | 426 [409–439] | 406 [405–435] | -25.2 (-5.8%) |
+| utimens | 424 [419–435] | 411 [409–430] | 410 [404–432] | 421 [403–429] | 402 [402–436] | -22.2 (-5.2%) |
+| unlink | 214 [209–234] | 208 [207–215] | 208 [205–218] | 215 [203–224] | 203 [202–224] | -11.3 (-5.3%) |
+| mkdir | 219 [207–224] | 208 [205–221] | 207 [201–209] | 205 [197–214] | 200 [198–221] | -19.2 (-8.8%) |
+| rmdir | 224 [214–226] | 214 [207–222] | 209 [206–225] | 209 [204–218] | 223 [215–226] | -1.63 (-0.7%) |
+
+Mount latency (in-process: open, recover, validate), µs:
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| 100 files | 58.7 [58.3–69.2] | 56.3 [55.1–58.1] | 60.0 [56.8–65.1] | 61.8 [57.2–66.0] | 61.2 [56.2–65.5] | 2.54 (+4.3%) |
+| 1,000 files | 482 [477–499] | 485 [472–489] | 482 [474–490] | 485 [476–496] | 474 [474–484] | -8.25 (-1.7%) |
+| 10,000 files | 5,171 [5,010–5,281] | 5,068 [5,013–5,105] | 5,046 [4,977–5,083] | 5,014 [4,986–5,083] | 4,948 [4,937–4,980] | -222 (-4.3%) |
+| 50,000 files | 27,154 [26,523–27,258] | 26,778 [26,483–27,027] | 26,627 [26,098–27,964] | 27,735 [26,029–29,093] | 26,350 [25,915–27,392] | -803 (-3.0%) |
+| 1,000 extents | 97.2 [93.8–100] | 96.4 [94.8–97.8] | 107 [97.0–125] | 70.5 [69.8–75.5] | 70.2 [68.9–75.0] | -27.0 (-27.7%) |
+| 100,000 extents | 12,000 [11,622–12,030] | 10,592 [10,535–10,684] | 11,976 [10,185–12,952] | 6,053 [5,935–6,129] | 5,978 [5,957–6,031] | -6,021 (-50.2%) |
+
+### Write amplification
+
+| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+|---|---|---|---|---|---|---|
+| seq_write 1 MiB | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 0.00 (+0.0%) |
+| seq_write 16 MiB | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 0.00 (+0.0%) |
+| rand_overwrite 16 MiB | 18.3 [18.3–18.3] | 18.3 [18.3–18.3] | 18.3 [18.3–18.3] | 18.3 [18.3–18.3] | 18.3 [18.3–18.3] | 0.00 (+0.0%) |
+| rmw_overwrite_hot (64 MiB file) | 20.8 [20.8–20.8] | 20.8 [20.8–20.8] | 20.8 [20.8–20.8] | 20.8 [20.8–20.8] | 20.8 [20.8–20.8] | 0.00 (+0.0%) |
+| frag_write_replace E=10 | 1.01 [1.01–1.01] | 1.01 [1.01–1.01] | 1.01 [1.01–1.01] | 1.01 [1.01–1.01] | 1.01 [1.01–1.01] | 0.00 (+0.0%) |
+| frag_write_replace E=100,000 | 25.5 [25.5–25.5] | 25.5 [25.5–25.5] | 25.5 [25.5–25.5] | 25.5 [25.5–25.5] | 25.5 [25.5–25.5] | 0.00 (+0.0%) |
+| create (bytes appended per op) | 44,908 [44,908–44,908] | 44,908 [44,908–44,908] | 44,908 [44,908–44,908] | 44,908 [44,908–44,908] | 44,908 [44,908–44,908] | 0.00 (+0.0%) |
+
+Write amplification is identical in every revision: Milestone 3 changed no
+on-disk structure. A 4 KiB overwrite rewrites a 64 KiB chunk plus the full
+snapshot (×18); creating one file in a 1,000-file directory appends 45 KB of
+snapshot; a whole-chunk write to a 100,000-extent file appends 1.6 MB of
+snapshot (×25.5). **Full-snapshot serialization remains the principal
+write-amplification and write-latency bottleneck**, and it is what makes
+writes to very large files cost milliseconds.
+
+### DATA cache (final revision)
+
+| workload | cache | p50 µs | p99 µs | MiB/s | hit ratio | device read calls | device bytes read | evictions |
+|---|---|---|---|---|---|---|---|---|
+| ws_random_read W=64 chunks (4 MiB) | off | 230 | 470 | 15.8 | - | 8,470 | 277,714,360 | - |
+| ws_random_read W=64 chunks (4 MiB) | 16 | 2.75 | 5.46 | 1,324 | 100.0% | 0.00 | 0.00 | 0.00 |
+| ws_random_read W=64 chunks (4 MiB) | 64 | 2.75 | 5.42 | 1,328 | 100.0% | 0.00 | 0.00 | 0.00 |
+| ws_random_read W=256 chunks (16 MiB) | off | 234 | 475 | 15.7 | - | 8,484 | 278,173,392 | - |
+| ws_random_read W=256 chunks (16 MiB) | 16 | 2.92 | 6.04 | 1,236 | 100.0% | 0.00 | 0.00 | 0.00 |
+| ws_random_read W=256 chunks (16 MiB) | 64 | 3.00 | 6.42 | 1,193 | 100.0% | 0.00 | 0.00 | 0.00 |
+| ws_random_read W=1024 chunks (64 MiB) | off | 238 | 481 | 15.3 | - | 8,504 | 278,829,152 | - |
+| ws_random_read W=1024 chunks (64 MiB) | 16 | 242 | 493 | 20.2 | 26.2% | 6,280 | 205,908,640 | 3,140 |
+| ws_random_read W=1024 chunks (64 MiB) | 64 | 4.21 | 275 | 317 | 97.3% | 232 | 7,606,816 | 0.00 |
+| seq_scan_second_pass | off | 715 | 734 | 175 | - | 3,070 | 100,659,160 | - |
+| seq_scan_second_pass | 16 | 494 | 585 | 250 | 33.3% | 2,048 | 67,149,824 | 1,024 |
+| seq_scan_second_pass | 64 | 15.3 | 24.1 | 7,958 | 100.0% | 0.00 | 0.00 | 0.00 |
+| hot_cold_mix | off | 231 | 474 | 15.8 | - | 8,454 | 277,189,752 | - |
+| hot_cold_mix | 16 | 2.83 | 253 | 158 | 91.5% | 716 | 23,476,208 | 134 |
+| hot_cold_mix | 64 | 2.83 | 252 | 164 | 91.9% | 686 | 22,492,568 | 0.00 |
+| rmw_overwrite_hot | off | 569 | 1,059 | 6.59 | - | 418 | 13,705,384 | - |
+| rmw_overwrite_hot | 16 | 561 | 1,067 | 6.69 | 0.0% | 418 | 13,705,384 | 0.00 |
+| rmw_overwrite_hot | 64 | 563 | 1,057 | 6.65 | 0.0% | 418 | 13,705,384 | 0.00 |
+
+16 MiB holds 256 chunks, 64 MiB holds 1,024 (one 4 KiB read touches one
+65,496-byte chunk). Measured characteristics:
+
+* **Working sets that fit** (4 and 16 MiB in a 16 MiB cache): every read
+  hits, latency falls from ≈ 232 µs to ≈ 2.8 µs, and the device is not read
+  at all. A hit still copies 64 KiB.
+* **Working set larger than the cache** (64 MiB in 16 MiB): 26 % hits, and
+  the misses pay for admission and eviction: the median read is 242 µs
+  instead of 238 µs (**+1.7 %, a cost**), the p99 493 µs instead of 481 µs.
+* **Sequential re-scan of 64 MiB with 16 MiB**: LRU evicts each block
+  before it is needed again; the 33 % hits come only from requests that
+  share a boundary chunk, which a re-scan without cache cannot reuse. With
+  64 MiB the second scan is served entirely from memory.
+* **Hot/cold mix** (90 % of reads in 2 MiB): 92 % hits, median 2.8 µs, but
+  the p99 is still a device read (≈ 253 µs).
+* **Partial overwrites** gain nothing (0 % hits): each overwrite publishes
+  its chunk as a new block at a new offset, and new blocks are admitted only
+  when read, so the next read-modify-write of that chunk misses again.
+* Device read calls fall in proportion to the hit ratio. These are host
+  `pread` calls avoided, not necessarily physical I/O, since the image is
+  in the warm host page cache throughout.
+* Memory: the peak cached payload was 16 MiB (`peak_bytes` = 16,766,976)
+  and 64 MiB; overhead is 32 bytes per entry plus the bucket table
+  (`overhead_bytes` in the raw results), plus allocator overhead.
+
+### End to end through FUSE
+
+`bench/fuse_bench.py` (raw: `bench/results/fuse_m3_aarch64.json`) mounts
+each binary through the real kernel and times ordinary system calls; 5
+repetitions, median. "kernel-cache": the normal configuration, where
+repeated reads within one open file may be served by the kernel page cache.
+"dropped-cache": the file's pages are dropped (`posix_fadvise(DONTNEED)`,
+readahead disabled) before every read, so each read reaches the daemon.
+
+| Configuration | mode | seq write MiB/s | seq read MiB/s | random 4 KiB read p50 µs | hot 4 KiB read p50 µs | create µs/op |
+|---|---|---|---|---|---|---|
+| M2 | kernel-cache | 109.6 | 152.1 | 315.2 | 36.8 | 168.7 |
+| M3 final, no cache | kernel-cache | 110.9 | 154.0 | 313.4 | 36.9 | 168.8 |
+| M3 final, 64 MiB cache | kernel-cache | 107.3 | 182.2 | 80.2 | 37.0 | 184.9 |
+| M2 | dropped-cache | 110.7 | 145.3 | 318.7 | 313.6 | 170.3 |
+| M3 final, no cache | dropped-cache | 111.0 | 147.3 | 315.4 | 311.4 | 169.1 |
+| M3 final, 64 MiB cache | dropped-cache | 108.2 | 184.7 | 79.1 | 76.8 | 168.6 |
+
+Through the kernel, Milestone 3 without a cache performs like Milestone 2.
+With the cache, random reads within a 16 MiB file fall from ≈ 315 µs to
+≈ 80 µs, and repeated reads that the kernel would otherwise reissue to the
+daemon from ≈ 312 µs to ≈ 77 µs; where the kernel page cache already serves
+the reads ("hot", kernel-cache) the DATA cache changes nothing. The
+remaining ≈ 75 µs is the FUSE round trip and kernel readahead.
+
+### Recovery
+
+`bench/recovery_diag.c` re-run on Milestone 2 and on the final tree
+(`bench/results/recovery_diag_m2_rerun_aarch64.json`,
+`recovery_diag_m3_aarch64.json`): device read counts, bytes, candidates and
+META pages are identical in every row, and discovery times agree within
+run-to-run variation (the device was not changed). History size still does
+not matter; discovery is still linear in trailing garbage; reconstruction
+is still proportional to live metadata. Mount time is not constant. Snapshots
+with sorted extents now validate in O(E) (−50 % mount time at 100,000 extents
+above); the diagnostic's own extent rows store extents in reverse order on
+purpose and still take the O(E log E) path.
+
+### Conclusions
+
+* **Modularization** (M3.1) added no measurable overhead: every workload is
+  within run-to-run variation of Milestone 2.
+* **Portable serialization** (M3.2): with byte-wise helpers that compile to
+  single loads and stores, metadata operations and mounts cost the same as
+  native struct copies. Snapshots dominated by extents cost more to encode
+  field by field: whole-chunk writes to 10,000- and 100,000-extent files are
+  **5–8 % slower** than Milestone 2 (p99 up to +15 %). A first version with
+  loop-based helpers was 8–20 % slower and was replaced before committing.
+* **Binary search** (M3.3) cut extent comparisons by 98.5–99.98 % for files
+  of 1,000+ extents (−42 % even at 10), and removed the lookup cost from
+  reads of large fragmented files (−24 % median and −9 % p99 for
+  boundary reads at 100,000 extents), but most reads are dominated by the
+  block read and were already unaffected. Sorted-array maintenance did not
+  add measurable cost to the writes measured here (each is dominated by the
+  snapshot); its O(E) insertion cost appears in the fixture benchmark
+  (front insertion ≈ 24 µs per insert at 100,000 extents). Mounting
+  sorted snapshots is up to 50 % faster.
+* **DATA caching** (M3.4) helps repeated reads of working sets that fit in
+  it (≈ 80× in process, ≈ 4× end to end), reduces device read calls in
+  proportion to its hit ratio, and does nothing for sequential scans larger
+  than the cache, for working sets much larger than the cache (slightly
+  slower), or for read-modify-write overwrites. It is off by default.
+* **Recovery behavior and complexity are unchanged**, apart from the O(E)
+  validation of sorted extents.
+* **Remaining bottleneck:** the full-snapshot rewrite per transaction
+  (write amplification ×18–25 on small or large-file writes, 45 KB per
+  create at 1,000 files). Addressing it needs a metadata redesign, which is
+  outside Milestone 3.

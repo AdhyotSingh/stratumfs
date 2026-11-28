@@ -3,6 +3,9 @@
 
   summarize.py BASE.json NEW.json [MORE.json ...] [--metric p50] [--md]
 
+A file may also be COMBINED.json:REV, selecting one revision of a combined
+results file (bench/results/m3_comparison_aarch64.json:m34).
+
 For every workload configuration (workload, params, cache size) present in
 BASE, prints the median over repetitions of the chosen metric for each
 file, with the min-max range across repetitions, and the absolute and
@@ -39,7 +42,10 @@ def key(r):
 
 
 def load(path, metric):
-    d = json.load(open(path))
+    path, _, rev = path.partition('.json:')
+    d = json.load(open(path if path.endswith('.json') else path + '.json'))
+    if rev:
+        d = d['revisions'][rev]
     groups = {}
     for r in d['runs']:
         groups.setdefault(key(r), []).append(METRICS[metric](r))
