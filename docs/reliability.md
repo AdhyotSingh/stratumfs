@@ -265,7 +265,8 @@ snapshot always reloads:
   renamed descendant (libfuse builds full paths without a `PATH_MAX` limit);
 * inode exhaustion returns `ENOSPC`;
 * times before 1970 (negative seconds) are refused by `utimens` with
-  `EINVAL`, and the encoder refuses any unrepresentable value. Milestone 2
+  `EINVAL`, and the encoder refuses any unrepresentable value. This is a
+  limitation of the format-1 representation, not of Unix timestamps. Milestone 2
   accepted such a time and published a snapshot that its own decoder
   rejected, so the image could no longer be mounted (`t_pre_epoch_utime`
   reproduces this against a Milestone 2 build).

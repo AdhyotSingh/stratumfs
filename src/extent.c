@@ -11,7 +11,10 @@
  *                    insertion point (O(E) bytes) and reallocates the array
  *                    (O(E) in the worst case); appending past the last
  *                    chunk moves nothing
- *   extent_truncate  O(log E): the kept extents are a prefix
+ *   extent_truncate  O(log E) to find the cutoff (the kept extents are a
+ *                    prefix); dropping the rest is O(1). The truncate
+ *                    operation as a whole also copies the state, may
+ *                    rewrite one chunk and re-encodes the snapshot.
  */
 #include "fs.h"
 #include "extent.h"

@@ -153,5 +153,5 @@ ffffffffffffff7f ffc99a3b00000000                       mtime
 | Path | 4,095 bytes; components 255 bytes |
 | File size | 2⁶³ − 1 bytes |
 | Inode numbers | 1 … 2⁶⁴ − 2 (`ENOSPC` once exhausted) |
-| Timestamps | 1970-01-01 onward (seconds ≥ 0); earlier times are refused with `EINVAL` |
+| Timestamps | 1970-01-01 onward (seconds ≥ 0); earlier times are refused with `EINVAL`. This is a limitation of format version 1's representation (the decoder accepts only non-negative seconds), not a rule of Unix timestamps, which may be negative. If the system clock itself were set before 1970, every mutation would fail with `EINVAL` rather than publish an unloadable snapshot |
 | Snapshot | bounded by memory; one stream across any number of META pages |

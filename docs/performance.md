@@ -111,14 +111,25 @@ every operation, and all of them share one lower-bound binary search
 | Insert into a hole (`extent_set`) | O(E) scan, then append (unsorted) | O(log E) search + **O(E − i) element move** + realloc |
 | Insert past the last chunk (appending writes) | O(E) scan | O(log E), no move |
 | Replace a mapping | O(E) scan | O(log E), no move |
-| Truncate | O(E) filter | O(log E): the kept extents are a prefix |
+| Truncate: index work (`extent_truncate`) | O(E) filter | O(log E) to locate the cutoff; dropping the tail is O(1) (the count shrinks, memory is kept) |
 | Snapshot encoding / decoding | O(E) | O(E) |
 | Validation at mount | O(E log E) sort + O(E) checks | O(E) order check (+ O(E log E) sort only for unsorted Milestone 2 snapshots) + O(E) checks |
 | Memory | 16 bytes per extent | 16 bytes per extent (unchanged) |
 
-Not everything is logarithmic. Insertion into the middle of a large file
-still moves elements, and every mutation still copies and re-serializes the
-whole snapshot (O(total metadata)), which dominates writes to large files.
+These rows are the **extent-index work only**. A complete mutation, including a
+truncate, also pays, unchanged since Milestone 2:
+
+| Cost of every mutating request | Size |
+|---|---|
+| copying the live state into the transaction (`state_copy`) | O(n + E + Σ path lengths) for the whole namespace |
+| reading and rewriting each partially covered chunk (writes; a truncate inside a chunk) | one 64 KiB read and one 64 KiB append per such chunk |
+| encoding and appending the full snapshot | O(S) bytes, S ≥ 16 · E for the extents alone |
+| the COMMIT append (and, with `--sync`, two `fsync` calls) | O(1) |
+
+So a truncate of a large file is O(n + E + S) overall, dominated by the copy
+and the snapshot; only its index step became logarithmic. Not everything is
+logarithmic either: inserting into the middle of a large file still moves
+elements.
 
 **Fixture-level microbenchmark** (`make bench-extent`,
 `bench/extent_bench.c`; raw: `bench/results/extent_lookup_aarch64.json`).
@@ -182,6 +193,18 @@ maximum, 65,536 MiB, allocates 264 bytes up front (a 136-byte descriptor
 and a 16-bucket table). Values: decimal digits
 only, 0 … 65,536; signs, units, fractions, hexadecimal and overflowing
 numbers are rejected with exit status 2 before anything is opened.
+
+**Large capacities.** At the maximum (65,536 MiB) the cache may hold
+1,049,232 payloads (64 GiB); the entry headers add ≈ 34 MB, the hash table
+grows by doubling to 2²¹ buckets (16 MiB, and briefly the old 8 MiB table as
+well), and the allocator adds its per-allocation overhead. None of this is
+reserved in advance. A failed allocation of the cache, an entry or a larger
+table only skips caching. On Linux with memory overcommit, however, `malloc`
+rarely fails: a capacity larger than the memory actually available is not
+refused, and the daemon can be killed by the out-of-memory killer as the
+cache fills. That is a process crash: published state survives, but the
+mount is lost. **Choose a capacity well below the available memory**; 65,536
+is an input limit, not a memory guarantee.
 
 **Integrity trade-off.** A cache hit does **not** read or re-verify the
 device. If the storage under a cached block is damaged after the block was
@@ -451,10 +474,20 @@ chunk copy.
 META pages are identical in every row, and discovery times agree within
 run-to-run variation (the device was not changed). History size still does
 not matter; discovery is still linear in trailing garbage; reconstruction
-is still proportional to live metadata. Mount time is not constant. Snapshots
-with sorted extents now validate in O(E) (−50 % mount time at 100,000 extents
-above); the diagnostic's own extent rows store extents in reverse order on
-purpose and still take the O(E log E) path.
+is still proportional to live metadata. Mount time is not constant.
+
+**Where the mount improvement comes from.** Mounting performs no extent
+lookups, so binary search plays no part in it. The `mount_extents` fixture
+inserts extents in increasing order, so its image is already sorted in every
+revision. Milestone 2 – M3.2 sort every extent array at validation
+regardless (`qsort`, O(E log E)); M3.3 first checks the order in O(E) and
+skips the sort (`snapshot_validate`). That check alone is the 11.98 → 6.05 ms
+step between M3.2 and M3.3 at 100,000 extents. The image format and the
+decoding did not change in that step. The diagnostic's own extent rows store
+extents in reverse order on purpose and still take the O(E log E) path, so
+they show no improvement. Absolute mount times also vary between sessions:
+the same Milestone 2 configuration measured 10.67 ms in the M3.0 session and
+12.00 ms here, and M3.2's five repetitions span 10.2–13.0 ms.
 
 ### Conclusions
 
@@ -464,7 +497,9 @@ purpose and still take the O(E log E) path.
   single loads and stores, metadata operations and mounts cost the same as
   native struct copies. Snapshots dominated by extents cost more to encode
   field by field: whole-chunk writes to 10,000- and 100,000-extent files are
-  **3–7 % slower** than Milestone 2 (median; p99 up to +15 %). A first version with
+  **3–7 % slower** in the final revision than in Milestone 2 (median; p99 up
+  to +15 %). Isolated to the encoding change (M3.2 against M3.1), the same
+  writes are 3–8 % slower. A first version with
   loop-based helpers was 8–20 % slower and was replaced before committing.
 * **Binary search** (M3.3) cut extent comparisons by 98.5–99.98 % for files
   of 1,000+ extents (−42 % even at 10), and removed the lookup cost from
@@ -473,10 +508,13 @@ purpose and still take the O(E log E) path.
   block read and were already unaffected. Sorted-array maintenance did not
   add measurable cost to the writes measured here (each is dominated by the
   snapshot); its O(E) insertion cost appears in the fixture benchmark
-  (front insertion ≈ 24 µs per insert at 100,000 extents). Mounting
-  sorted snapshots is up to 50 % faster.
+  (front insertion ≈ 24 µs per insert at 100,000 extents). Mounting files
+  with 100,000 sorted extents is about 50 % faster in this session, because
+  validation now checks the order instead of always sorting (not because of
+  binary search).
 * **DATA caching** (M3.4) helps repeated reads of working sets that fit in
-  it (≈ 80× in process, ≈ 4× end to end), reduces device read calls in
+  it (≈ 84× for one in-process 4 KiB random-read workload, ≈ 4× for random
+  reads through FUSE; neither describes file system operations in general), reduces device read calls in
   proportion to its hit ratio, and does nothing for sequential scans larger
   than the cache, for working sets much larger than the cache (slightly
   slower), or for read-modify-write overwrites. It is off by default.
@@ -486,3 +524,29 @@ purpose and still take the O(E log E) path.
   (write amplification ×18–25 on small or large-file writes, 45 KB per
   create at 1,000 files). Addressing it needs a metadata redesign, which is
   outside Milestone 3.
+
+### Headline figures and how to reproduce them
+
+All on native arm64 (Docker Desktop VM, kernel 7.0.14-linuxkit, gcc 12.2.0,
+`-O2 -g`), warm host page cache, no `--sync`, 5 repetitions, the median of the
+per-repetition medians with the min–max over repetitions. In-process figures:
+`bench/results/m3_comparison_aarch64.json`, reproduced by `bench/compare.sh
+-a "-r 5 -c 0,16,64" m2=05708c3 m31=1dfb332 m32=bf01595 m33=d52e64e
+m34=7692891`. FUSE figures: `bench/results/fuse_m3_aarch64.json`, reproduced by
+`bench/fuse_bench.py --binary m2=PATH --binary m3=PATH --binary
+m3-cache64=PATH:--cache-mib,64 --reps 5` inside the development container.
+
+| Figure | Compared | Workload | Result [range] |
+|---|---|---|---|
+| Repeated-read latency, in process | 7692891, cache off vs 16 MiB | `ws_random_read`, 4 KiB random reads within a 4 MiB working set (64 chunks) of a 64 MiB file, after 2,000 warm-up reads; 4,000 measured | p50 230.46 [230.21–231.67] → 2.75 [2.75–2.83] µs (83.8×; this workload only) |
+| Random-read latency, through FUSE | 7692891 binary, no cache vs 64 MiB | `rand_read`, 2,000 × 4 KiB `pread`s over a 16 MiB file (fits the cache), pages dropped before each read (`dropped-cache`) | p50 315.4 [314.5–321.6] → 79.1 [78.6–80.0] µs; with the kernel page cache in front: 313.4 → 80.2 |
+| Mount, 100,000 extents | 05708c3 vs 7692891 | `mount_extents`, 7 mounts per repetition | 12.00 [11.62–12.03] → 5.98 [5.96–6.03] ms; from the O(E) order check, see above |
+| Extent comparisons | 05708c3 (modeled) vs 7692891 (counted) | `frag_random_read` / `frag_boundary_read`, E = 1,000 … 100,000 | −98.54 % (E = 1,000) to −99.98 % (E = 100,000) |
+| Boundary-straddling reads | 05708c3 vs 7692891 | `frag_boundary_read`, 8 KiB across a chunk boundary, E = 100,000 | p50 308.3 [304.2–309.3] → 235.7 [232.6–244.1] µs (−23.6 %) |
+| Portable-encoding cost | 05708c3 vs 7692891 (and 1dfb332 vs bf01595) | `frag_write_into_hole` / `frag_write_replace`, whole-chunk writes, E = 10,000 and 100,000 | +3.2 % to +7.4 % (M3.2 vs M3.1: +2.9 % to +7.9 %) |
+| Cache cost on a working set too large | 7692891, cache off vs 16 MiB | `ws_random_read`, 64 MiB working set | p50 237.83 [237.54–243.25] → 241.83 [240.04–242.62] µs (+1.7 %); p99 481 → 493 µs |
+
+StratumFS mounts with `kernel_cache` off, zero attribute and entry timeouts
+and no writeback cache, in every revision, so the kernel drops a file's pages
+at each open; within one open file, it may still serve repeated reads, which
+is why the FUSE benchmark reports the `dropped-cache` mode as well.
