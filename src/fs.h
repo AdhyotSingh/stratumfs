@@ -4,6 +4,8 @@
  * Module layering (each depends only on those listed before it; see
  * docs/architecture.md):
  *
+ *   format       the persistent little-endian encoding (docs/format.md)
+ *   cache        bounded LRU cache of verified DATA payloads
  *   store        typed block access to the strand device
  *   extent       a file's sorted chunk-index -> DATA-block map
  *   namespace    nodes, paths, file data; mutations of a candidate state

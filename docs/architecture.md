@@ -11,7 +11,8 @@ commit protocol in [design.md](design.md).
 | `device/strand.[ch]` | Append-only block device in a regular file: framing, checksums, newest-block discovery, append reconciliation, poisoning, fault injection. Knows nothing about the file system | — |
 | `src/fs.h` | Shared types (`Header`, `Extent`, `Node`, `State`, `Txn`) and constants | strand.h |
 | `src/format.[ch]` | The persistent encoding: little-endian fields, block headers and the format version, snapshot streams with field-level validation ([format.md](format.md)) | fs.h |
-| `src/store.[ch]` | Typed block access to one open device (`Store`): append with the bounded retry budget, block reads with header checks, DATA reads, sync. Reports poisoning; never acts on it | format, strand |
+| `src/cache.[ch]` | Bounded LRU cache of verified DATA payloads, keyed by block offset; `--cache-mib` parsing ([performance.md](performance.md#data-cache)) | fs.h |
+| `src/store.[ch]` | Typed block access to one open device (`Store`): append with the bounded retry budget, block reads with header checks, DATA reads (through the optional cache), sync. Reports poisoning and drops its cache then; never degrades anything | format, cache, strand |
 | `src/extent.[ch]` | One file's chunk-index → DATA-block map: lookup, insert/replace, truncate. In memory only | fs.h |
 | `src/namespace.[ch]` | Nodes and paths (lookup, parent checks, link counts, directory listing), file data (chunk reads, read-modify-write), and every namespace mutation applied to a transaction's candidate state | store, extent |
 | `src/snapshot.[ch]` | META page chains, recovery of the committed state from the device (`snapshot_read_stream`), decoding through `format` plus semantic validation | format, store, namespace |
@@ -33,6 +34,7 @@ flowchart TD
     snapshot --> store
     snapshot --> format
     store --> format
+    store --> cache
     namespace --> extent
     namespace --> store
     store --> strand[device/strand]
@@ -65,7 +67,10 @@ what they need as arguments.
   `opens` counter of the live node; it is copied into candidates and is
   never serialized. `release` changes only the live state and does no I/O,
   so it also works in degraded mode.
-* **The `Store` owns the strand handle.** `store_close` releases it.
+* **The `Store` owns the strand handle and its optional DATA cache.**
+  `store_close` releases both; the cache is created by `fs_image_open`
+  (after the device opened) and dropped by poisoning or `fs_degrade`, so no
+  entry outlives its device instance or crosses images.
 
 ## Transaction lifecycle
 
@@ -94,7 +99,8 @@ transaction started from, which is the root that is still committed at
 that moment, because only one transaction runs at a time (FUSE runs with
 `-s`).
 
-**Degraded mode** is entered by `fs_degrade()`, from three places: a failed
+**Degraded mode** (which also drops the DATA cache) is entered by
+`fs_degrade()`, from three places: a failed
 `--sync` barrier or durability sync in `publish()`, a failed application
 `fsync` in `fs_sync()`, and `txn_finish`/`txn_begin` finding the store
 poisoned after a failed append. While degraded, `txn_begin` refuses every
@@ -114,9 +120,17 @@ mutation, and reads continue from the live state.
 ## DATA read path
 
 `fs_read` → `ns_read` (EOF clamp, chunk loop) → `ns_chunk` → `extent_find`
-(hole: zeros) → `store_read_data` → `strand_read` (checksummed frame) →
-header checks (StratumFS block, type DATA, exactly one chunk). A request
-that needs a damaged chunk fails as a whole with `EIO`.
+(binary search; hole: zeros, no I/O) → `store_read_data`:
+
+1. with a cache: `cache_get(offset)`; a hit copies the payload and returns,
+   without device I/O or verification;
+2. `strand_read` (checksummed frame) → header checks (StratumFS block of
+   format 1, type DATA, exactly one chunk); failure: `EIO`, nothing cached;
+3. with a cache: `cache_put(offset, payload)` (failure only skips caching).
+
+A request that needs a damaged chunk fails as a whole with `EIO`. Writes use
+the same path to read a partially covered chunk (read-modify-write); the new
+block they append is not admitted until it is read.
 
 ## Testing interfaces
 

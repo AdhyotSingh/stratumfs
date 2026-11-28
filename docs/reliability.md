@@ -121,7 +121,7 @@ process can no longer vouch for the authoritative root or its durability.
 | Callback | In degraded mode |
 |---|---|
 | create, mkdir, write, truncate, unlink, rmdir, rename, utimens | `EROFS` (`txn_begin()`); nothing is appended |
-| getattr, readdir, open, read | Work, from the last state this process knows to be published |
+| getattr, readdir, open, read | Work, from the last state this process knows to be published. The DATA cache is dropped, so every read goes to the device and is verified |
 | release | Works: drops the handle's reference and frees an unlinked file on its last release (in-memory only, no I/O) |
 | fsync, fsyncdir | `EIO`: durability cannot be confirmed (a repeated fsync must not report false success) |
 
@@ -447,6 +447,29 @@ rebuild when compiler flags change.
 * Sanitizer runs halt on the first finding with distinct exit codes, and
   crash-injection SIGKILLs are distinguished from sanitizer exits.
 
+## DATA cache and integrity
+
+The optional DATA cache (`--cache-mib`, off by default;
+[performance.md](performance.md#data-cache)) changes one observable
+behavior and nothing else:
+
+* **Damage after admission is not noticed by cache hits.** A cached block
+  was verified once, when it was read from the device; later hits do not
+  read or re-verify storage. If the image is damaged under a cached block,
+  reads keep returning the verified bytes until the entry is evicted or the
+  file system is remounted, and then fail with `EIO` as they would have
+  without the cache (`tests/cache_test.c`).
+* Damage present before a block is first read is detected exactly as
+  without the cache, on every read; failed reads are never cached.
+* The cache never holds META or COMMIT blocks and takes no part in
+  recovery, publication, durability or the authoritative root. Poisoning
+  and degraded mode drop it. Closing or remounting discards it.
+
+The uncached mode remains the strict baseline. The cached configuration is
+regression-tested with the same suites: `fs_test` with
+`STRATUMFS_TEST_CACHE_MIB=16`, `make integration-cache`,
+`integration-cache-asan` and `crash-campaign-cache`.
+
 ## Known limitations
 
 * Ambiguous tail damage (cases 8–9) still rolls back silently.
@@ -459,3 +482,5 @@ rebuild when compiler flags change.
 * Host-error handling is exercised only by simulation.
 * G is unbounded.
 * CRC-32 is not authentication.
+* With `--cache-mib`, storage damage after a block was cached is not
+  detected until the entry is evicted or the image is remounted.

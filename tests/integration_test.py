@@ -24,6 +24,7 @@ import ctypes
 import errno
 import os
 import random
+import shlex
 import shutil
 import signal
 import stat
@@ -43,6 +44,7 @@ PAYLOAD = 65536 - 40          # bytes of file data per DATA block
 WRITE_ATTEMPTS = 32           # retry budget (WRITE_ATTEMPTS in src/store.h)
 DEAD = (errno.ENOTCONN, errno.ECONNABORTED)
 SANITIZER_EXIT = (86, 87)     # ASAN_OPTIONS / UBSAN_OPTIONS exitcode (Makefile)
+EXTRA_ARGS = []               # --daemon-args: prepended to every daemon's options
 
 
 class TestFailure(Exception):
@@ -90,7 +92,7 @@ class Daemon:
                 del self.env[k]
         self.env.update(ctx.sanitizer_env)
         self.env.update(env or {})
-        self.args = list(args)
+        self.args = EXTRA_ARGS + list(args)
         self.proc = None
 
     def start(self, expect_mount=True):
@@ -847,6 +849,26 @@ def t_pre_epoch_utime(ctx):
     expect(d.stop() == 0, 'unmount')
 
 
+def t_cache_option(ctx):
+    """--cache-mib: invalid values are rejected before anything is opened;
+    valid ones (both spellings) mount and serve correct data."""
+    for bad in ('-1', '16M', '1.5', '', '65537', '99999999999999999999', '0x10'):
+        for spelling in (['--cache-mib', bad], ['--cache-mib=' + bad]):
+            p = subprocess.run([ctx.binary, *spelling, ctx.image, ctx.mnt, '-f'], capture_output=True,
+                               timeout=MOUNT_DEADLINE, env={**os.environ, **ctx.sanitizer_env})
+            expect(p.returncode == 2 and b'invalid --cache-mib' in p.stderr, f'{spelling} rejected')
+    p = subprocess.run([ctx.binary, ctx.image, ctx.mnt, '-f', '--cache-mib'], capture_output=True,
+                       timeout=MOUNT_DEADLINE, env={**os.environ, **ctx.sanitizer_env})
+    expect(p.returncode != 0, 'an option after the mount point is not taken as --cache-mib')
+    data = bytes(range(256)) * 1024
+    for args in (['--cache-mib', '0'], ['--cache-mib=1'], ['--cache-mib', '64'], ['--cache-mib', '65536']):
+        d = ctx.mount(args=args)
+        write_file(ctx.path('f'), data)
+        for _ in range(3):
+            expect(read_file(ctx.path('f')) == data, f'reads with {args}')
+        expect(d.stop() == 0, 'unmount')
+
+
 def t_startup_errors(ctx):
     initialized(ctx)
     first = ctx.mount()
@@ -872,7 +894,8 @@ TESTS = [t_namespace_basic, t_namespace_errors, t_rename_recursive, t_rename_rep
          t_rename_open_file, t_remount_cycles, t_heavy_faults, t_kill_mid_operations,
          t_persistent_eio, t_transient_eio, t_enospc, t_unverifiable_append, t_sync_failures,
          t_corrupt_tail_refused, t_startup_errors, t_create_sync_failure, t_app_fsync,
-         t_discard_override, t_reachable_corruption, t_unsupported_format, t_pre_epoch_utime]
+         t_discard_override, t_reachable_corruption, t_unsupported_format, t_pre_epoch_utime,
+         t_cache_option]
 
 
 # ------------------------------------------------------- crash campaign
@@ -1108,7 +1131,9 @@ def main():
     ap.add_argument('--campaign', action='store_true')
     ap.add_argument('--seeds', nargs='*', type=int, default=[1, 2, 3])
     ap.add_argument('--rounds', type=int, default=100)
+    ap.add_argument('--daemon-args', default='', help='extra options for every daemon, e.g. "--cache-mib 16"')
     args = ap.parse_args()
+    EXTRA_ARGS[:] = shlex.split(args.daemon_args)
     args.binary = os.path.abspath(args.binary)
     try:
         probe_fuse(args.binary)
@@ -1129,14 +1154,16 @@ def main():
                     failures += 1
                 crashed += holder.get('crashed', 0)
             print(f'campaign seed {seed}: {args.rounds} rounds, {crashed} with an injected crash, '
-                  f'{failures} failures so far ({time.monotonic() - t0:.1f}s)', flush=True)
+                  f'{failures} failures so far ({time.monotonic() - t0:.1f}s)'
+                  f'{" with " + args.daemon_args if args.daemon_args else ""}', flush=True)
     else:
         selected = [t for t in TESTS if not args.only or t.__name__[2:] in args.only]
         for t in selected:
             if not run_one(t.__name__[2:], t, args):
                 failures += 1
         print(f'{len(selected) - failures}/{len(selected)} integration tests passed'
-              f'{" (sanitized daemon)" if args.sanitized else ""}')
+              f'{" (sanitized daemon)" if args.sanitized else ""}'
+              f'{" with " + args.daemon_args if args.daemon_args else ""}')
     return 1 if failures else 0
 
 

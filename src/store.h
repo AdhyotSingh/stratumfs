@@ -6,11 +6,18 @@
  * budget, and reports, but never acts on, device poisoning: deciding what a
  * poisoned device means for the file system is the transaction layer's job.
  * It knows nothing about snapshots, namespaces or transactions.
+ *
+ * Optionally (store_enable_cache) a Store owns a bounded cache of verified
+ * DATA payloads, keyed by block offset within this device instance. It is
+ * created after open, dropped when the device is poisoned or the file
+ * system degrades, and destroyed by store_close: no entry outlives the
+ * device instance it was read from. See docs/performance.md#data-cache.
  */
 #ifndef STRATUMFS_STORE_H
 #define STRATUMFS_STORE_H
 
 #include "fs.h"
+#include "cache.h"
 
 /* Attempts per block append, including the first. Only a definite EIO is
  * retried: the device guarantees that no block was created, so a retry
@@ -19,6 +26,7 @@
 
 typedef struct Store {
     strand_t *dev;
+    Cache *cache;                  /* NULL: no DATA cache */
 } Store;
 
 /* Open (creating if absent) the image. 0, or -errno from strand_open
@@ -40,7 +48,9 @@ int store_append(Store *st, uint64_t type, uint64_t root, uint64_t next,
  * for a StratumFS block of another format version (format.h). */
 int store_read(Store *st, uint64_t off, unsigned char *buf, Header *h);
 /* Read the DATA block at `off` and copy its PAYLOAD bytes to out. -EIO
- * unless it is a valid DATA block of exactly PAYLOAD bytes. */
+ * unless it is a valid DATA block of exactly PAYLOAD bytes. With a cache, a
+ * hit is served from memory WITHOUT reading or re-verifying the device, and
+ * a successfully verified block is admitted; failed reads never are. */
 int store_read_data(Store *st, uint64_t off, unsigned char *out);
 /* Offset of the newest block: 0, -ENOENT (empty device), or -errno. */
 int store_last(Store *st, uint64_t *off);
@@ -52,6 +62,13 @@ int store_poisoned(const Store *st);
 uint64_t store_discarded_tail(const Store *st);
 /* Device counters (strand_get_stats). */
 void store_stats(const Store *st, strand_stats_t *out);
+/* Attach a DATA cache of `bytes` payload capacity (none if 0). 0, or
+ * -ENOMEM: the store then works without a cache. */
+int store_enable_cache(Store *st, uint64_t bytes);
+/* Drop the cache and stop caching for the rest of this instance. */
+void store_disable_cache(Store *st);
+/* Nonzero (and *out filled) if a cache is attached. */
+int store_cache_stats(const Store *st, cache_stats_t *out);
 /* The device, for tests that inject faults. */
 strand_t *store_device(Store *st);
 

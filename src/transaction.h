@@ -39,12 +39,16 @@ int fs_close(void);
 
 /* --sync: fsync before every COMMIT (barrier) and after it (durability). */
 void fs_set_sync(int on);
+/* --cache-mib: DATA cache capacity for images opened from now on (0, the
+ * default, disables it; at most CACHE_MAX_MIB). */
+void fs_set_cache_mib(uint64_t mib);
 
 State *fs_live(void);
 Store *fs_store(void);
 uint64_t fs_committed(void);
 int fs_degraded(void);
-/* Enter degraded mode (idempotent): refuse mutations until a remount. */
+/* Enter degraded mode (idempotent): refuse mutations until a remount, and
+ * drop the DATA cache. */
 void fs_degrade(const char *why);
 
 int txn_begin(Txn *t);

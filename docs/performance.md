@@ -146,3 +146,60 @@ bound at E = 100,000). For tiny files the binary search is slower than the
 linear scan (by about 18 ns, including the diagnostic counter), which is
 negligible against a block read. Front insertion costs as much as the old
 linear insert; appending writes, the common case, cost nothing extra.
+
+## DATA cache
+
+An optional, bounded, in-memory cache of DATA payloads (`src/cache.c`,
+integrated in `src/store.c`). **It is disabled by default.** Without it,
+every DATA read goes to the device and is verified, exactly as before; that
+uncached mode remains the strict integrity baseline.
+
+```sh
+stratumfs --cache-mib 64 disk.img mnt     # or --cache-mib=64; 0 disables
+```
+
+| Aspect | Design |
+|---|---|
+| Scope | One cache per open device instance (`Store`), created after the image is opened, destroyed when it is closed. A remount starts empty. Two open devices never share a cache |
+| Key | The DATA block's device offset. Within one device instance an offset names exactly one immutable block for the instance's lifetime (appends never reuse an offset), so a key never needs invalidation |
+| Contents | Only DATA payloads, never META or COMMIT blocks; the cache plays no part in recovery or publication |
+| Admission | Read-through only: after `strand_read` verified the frame's checksums and the StratumFS header decoded as DATA of exactly one chunk. Failed, partial, damaged, foreign, wrongly typed and unverifiable blocks are never admitted. Blocks being written are not inserted: the next read of a new block is a miss |
+| Lookup | Chained hash table, power-of-two size, doubled while entries exceed buckets: O(1) expected |
+| Replacement | Least recently used; a hit makes an entry most recent. Deterministic |
+| Overwrites | A write publishes a new block at a new offset, so a later read misses on the new offset and can never see the old block's bytes. The old entry stays until evicted (still immutable, merely unreachable) |
+| Poisoning, degraded mode | The cache is dropped and caching stops for the rest of the instance; all later reads go to the device and are verified. Mutations stay refused as before; the cache does not change any mutation path |
+| Failure | If the cache or an entry cannot be allocated, the read proceeds uncached (counted as a bypass); reads never fail because of the cache |
+| Concurrency | None needed: FUSE runs single-threaded |
+
+**Capacity accounting.** `--cache-mib N` allows N × 2²⁰ bytes of cached
+payload, that is ⌊N × 2²⁰ / 65,496⌋ entries (16 per MiB). Actual memory is
+higher: each entry carries a 32-byte header plus the allocator's overhead
+(typically 16 bytes) and the hash table holds one pointer per bucket
+(`overhead_bytes` in the statistics reports headers and table). Entries are
+allocated on admission, so an unused capacity costs nothing: even the
+maximum, 65,536 MiB, allocates 264 bytes up front (a 136-byte descriptor
+and a 16-bucket table). Values: decimal digits
+only, 0 … 65,536; signs, units, fractions, hexadecimal and overflowing
+numbers are rejected with exit status 2 before anything is opened.
+
+**Integrity trade-off.** A cache hit does **not** read or re-verify the
+device. If the storage under a cached block is damaged after the block was
+verified and admitted, the cache keeps serving the verified bytes; an
+uncached mount (or the next remount) detects the damage and fails the read
+with `EIO`. Recomputing a checksum over the cached copy would not detect
+damage to the storage, so none is done. Cached operation therefore does not
+preserve identical detection of corruption introduced after admission
+(tested in `tests/cache_test.c`, `integrity_test`). Damage present before
+admission is detected exactly as without the cache, every time.
+
+**Counters** (`cache_stats_t`; `store_cache_stats`):
+
+| Counter | Counts |
+|---|---|
+| `lookups` | DATA reads that consulted the cache (holes never do) |
+| `hits` | lookups served from memory; each avoided one device block read (two `pread` calls and a checksum). It does not mean that physical storage was spared: the host page cache may hold those bytes |
+| `misses` | lookups that went to the device |
+| `admissions`, `evictions` | payloads inserted; least recently used payloads dropped for room |
+| `bypasses` | admissions skipped (allocation failure, or a capacity below one block) |
+| `entries`, `bytes`, `peak_bytes` | current and peak cached payload |
+| `overhead_bytes` | entry headers and hash table |

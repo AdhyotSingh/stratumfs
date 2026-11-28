@@ -9,6 +9,7 @@
  * only test-specific hook). Assertions use CHECK (tests/check.h), which is
  * active in every build configuration. */
 #include "fs.h"
+#include "cache.h"
 #include "format.h"
 #include "fuse_ops.h"
 #include "namespace.h"
@@ -783,6 +784,12 @@ static void bad_reference_test(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* STRATUMFS_TEST_CACHE_MIB=N runs every test with an N MiB DATA cache. */
+    const char *cache = getenv("STRATUMFS_TEST_CACHE_MIB");
+    uint64_t mib = 0;
+    if (cache) CHECK(cache_parse_mib(cache, &mib) == 0);
+    fs_set_cache_mib(mib);
+    if (mib) printf("     (every mount with a %llu MiB DATA cache)\n", (unsigned long long)mib);
 
     semantics_test();
     printf("ok   semantics (sparse, truncate/regrow, open-after-unlink, errors), 40%% faults\n");

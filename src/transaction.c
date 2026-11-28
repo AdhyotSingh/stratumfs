@@ -27,6 +27,7 @@ static struct {
      * media; reads continue from the last state this process knows to be
      * published. A remount re-establishes the state from the media. */
     int degraded;
+    uint64_t cache_mib;    /* DATA cache for each opened image; 0: none */
 } fs = {.committed = NONE};
 
 State *fs_live(void) { return &fs.live; }
@@ -34,11 +35,14 @@ Store *fs_store(void) { return &fs.store; }
 uint64_t fs_committed(void) { return fs.committed; }
 int fs_degraded(void) { return fs.degraded; }
 void fs_set_sync(int on) { fs.sync_commits = on; }
+void fs_set_cache_mib(uint64_t mib) { fs.cache_mib = mib; }
 
 void fs_degrade(const char *why)
 {
     if (!fs.degraded) fprintf(stderr, "stratumfs: %s; refusing modifications until remount\n", why);
     fs.degraded = 1;
+    /* Reads now come from the device only, each one verified. */
+    store_disable_cache(&fs.store);
 }
 
 /* A failed append may have poisoned the device: its outcome is unknown, so
@@ -113,7 +117,10 @@ int fs_sync(void)
 int fs_image_open(const char *image, const strand_faults_t *faults, unsigned flags)
 {
     fs_close();
-    return store_open(&fs.store, image, faults, flags);
+    int r = store_open(&fs.store, image, faults, flags);
+    if (!r && fs.cache_mib && store_enable_cache(&fs.store, fs.cache_mib << 20))
+        fprintf(stderr, "stratumfs: cannot allocate the DATA cache; continuing without it\n");
+    return r;
 }
 
 int fs_load(void)

@@ -7,6 +7,7 @@
  * with a single COMMIT append. See docs/design.md and docs/architecture.md.
  */
 #include "fs.h"
+#include "cache.h"
 #include "format.h"
 #include "fuse_ops.h"
 #include "transaction.h"
@@ -20,13 +21,28 @@ int main(int argc, char **argv)
     const char *prog = argv[0];
     unsigned open_flags = 0;
     while (argc > 1 && !strncmp(argv[1], "--", 2)) {
+        const char *mib = NULL;
         if (!strcmp(argv[1], "--sync")) fs_set_sync(1);
         else if (!strcmp(argv[1], "--discard-corrupt-tail")) open_flags |= STRAND_DISCARD_CORRUPT_TAIL;
-        else break;
+        else if (!strncmp(argv[1], "--cache-mib=", 12)) mib = argv[1] + 12;
+        else if (!strcmp(argv[1], "--cache-mib")) {
+            if (argc < 3) { fprintf(stderr, "%s: --cache-mib needs a value\n", prog); return 2; }
+            mib = argv[2]; argv++; argc--;
+        } else break;
+        if (mib) {
+            uint64_t v;
+            if (cache_parse_mib(mib, &v)) {
+                fprintf(stderr, "%s: invalid --cache-mib '%s': a whole number of MiB from 0 to %u\n",
+                        prog, mib, CACHE_MAX_MIB);
+                return 2;
+            }
+            fs_set_cache_mib(v);
+        }
         argv++; argc--;
     }
     if (argc < 3) {
-        fprintf(stderr, "usage: %s [--sync] [--discard-corrupt-tail] image mountpoint [FUSE options]\n", prog);
+        fprintf(stderr, "usage: %s [--sync] [--discard-corrupt-tail] [--cache-mib N] image mountpoint "
+                "[FUSE options]\n", prog);
         return 2;
     }
     strand_faults_t faults;

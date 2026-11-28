@@ -105,8 +105,13 @@ echo hello > mnt/greeting
 fusermount3 -u mnt
 ```
 
-Usage: `stratumfs [--sync] [--discard-corrupt-tail] IMAGE MOUNTPOINT [FUSE
-options]`. StratumFS always runs FUSE single-threaded.
+Usage: `stratumfs [--sync] [--discard-corrupt-tail] [--cache-mib N] IMAGE
+MOUNTPOINT [FUSE options]`. StratumFS always runs FUSE single-threaded.
+
+`--cache-mib N` enables a bounded cache of up to N MiB of verified file data
+blocks (off by default). Cache hits skip the device and its checksum, so
+storage damage that occurs after a block was cached goes unnoticed until
+a remount; see [performance.md](docs/performance.md#data-cache).
 
 `--discard-corrupt-tail` is an explicit, **potentially data-losing**
 override for a mount that was refused because the newest block is corrupt.
