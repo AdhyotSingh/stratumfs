@@ -140,7 +140,8 @@ checked:
 * extents are unique and lie within the file size (a stale extent past EOF
   would resurface old bytes after a truncate-extend).
 
-This costs O(L · n log n + E log E) for n nodes, E extents and paths of up to
+This costs O(L · n log n + E) for n nodes, E extents (sorted on disk since
+Milestone 3; O(E log E) for unsorted Milestone 2 snapshots) and paths of up to
 L bytes ([reliability.md](reliability.md#recovery-complexity)). Extent references are checked
 when they are read: a reference to a missing block or a non-DATA block
 fails that read with `EIO`, and contents are never fabricated.
@@ -248,7 +249,10 @@ Details and the full failure matrix:
   and extent count.
 * **Whole-chunk rewrite.** A small write rewrites each touched 64 KiB chunk.
   A 4 KiB overwrite costs about 16× its size in DATA bytes.
-* **Linear lookups.** Path lookup and extent lookup scan linearly.
+* **Lookups.** Path lookup scans the namespace linearly. Extent lookup is a
+  binary search of each file's sorted extent array (O(log E)), but inserting
+  a chunk into a hole moves the extents after it (O(E))
+  ([performance.md](performance.md#extent-indexing)).
 * **Unit of atomicity.** One FUSE request; large writes may be split.
 * **No reclamation.** History is never reclaimed; the image only grows.
 * **Single-threaded.** FUSE runs with `-s`.

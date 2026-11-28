@@ -1,0 +1,22 @@
+{"note": "fixture-level extent microbenchmark; 5 repetitions, median", "rows": [
+  {"extents": 10, "array_bytes": 160,
+   "linear": {"lookups": 200000, "ns_per_lookup": 9.30, "probes_per_lookup": 7.75},
+   "binary": {"lookups": 200000, "ns_per_lookup": 27.29, "probes_per_lookup": 4.501},
+   "insert_ns_per_op": {"sorted_append": 37.50, "sorted_random": 50.00, "sorted_front": 29.20, "m2_linear_unsorted_random": 29.10}},
+  {"extents": 100, "array_bytes": 1600,
+   "linear": {"lookups": 200000, "ns_per_lookup": 44.81, "probes_per_lookup": 75.19},
+   "binary": {"lookups": 200000, "ns_per_lookup": 49.45, "probes_per_lookup": 7.731},
+   "insert_ns_per_op": {"sorted_append": 25.00, "sorted_random": 70.83, "sorted_front": 42.09, "m2_linear_unsorted_random": 46.67}},
+  {"extents": 1000, "array_bytes": 16000,
+   "linear": {"lookups": 200000, "ns_per_lookup": 377.73, "probes_per_lookup": 749.35},
+   "binary": {"lookups": 200000, "ns_per_lookup": 74.48, "probes_per_lookup": 10.977},
+   "insert_ns_per_op": {"sorted_append": 27.17, "sorted_random": 167.75, "sorted_front": 191.21, "m2_linear_unsorted_random": 271.12}},
+  {"extents": 10000, "array_bytes": 160000,
+   "linear": {"lookups": 20000, "ns_per_lookup": 3478.93, "probes_per_lookup": 7523.35},
+   "binary": {"lookups": 200000, "ns_per_lookup": 100.99, "probes_per_lookup": 14.361},
+   "insert_ns_per_op": {"sorted_append": 29.07, "sorted_random": 986.37, "sorted_front": 1862.21, "m2_linear_unsorted_random": 2340.09}},
+  {"extents": 100000, "array_bytes": 1600000,
+   "linear": {"lookups": 2000, "ns_per_lookup": 35277.56, "probes_per_lookup": 74330.97},
+   "binary": {"lookups": 200000, "ns_per_lookup": 145.79, "probes_per_lookup": 17.689},
+   "insert_ns_per_op": {"sorted_append": 24.16, "sorted_random": 11831.96, "sorted_front": 23866.02, "m2_linear_unsorted_random": 23103.29}}
+]}

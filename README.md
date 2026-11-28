@@ -166,7 +166,9 @@ so the same injection drives in-process tests and the real FUSE daemon.
 
 * Every mutation rewrites the full metadata snapshot, and a small write
   rewrites the whole 64 KiB chunk it touches.
-* Path and extent lookups are linear scans.
+* Path lookups are linear scans of the namespace. Extent lookups are
+  binary searches of a sorted array, whose insertions still move elements
+  ([docs/performance.md](docs/performance.md)).
 * Storage is never reclaimed.
 * **Rollback on some corruption.** A completely written newest block that
   fails its checksum makes the mount fail instead of silently exposing an
@@ -178,7 +180,7 @@ so the same injection drives in-process tests and the real FUSE daemon.
 * Newest-block discovery costs time linear in any trailing garbage: about
   0.65 ms per MiB of random bytes and up to about 12.5 ms per MiB of crafted
   bytes (warm-cache diagnostics). History size does not matter. Total mount
-  work also grows with live metadata: O(G + S + E log E + L · n log n). Mount
+  work also grows with live metadata: O(G + S + E + L · n log n). Mount
   time is never constant.
 * The unit of atomicity is one FUSE request; the kernel may split a large
   `write(2)` into several.

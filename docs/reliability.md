@@ -311,8 +311,8 @@ fixed by the format; O(·) treats them as constants only where stated.
 | Path validation and sorting | 0 | 0 | O(Σ path lengths) + O(n log n) comparisons of up to L bytes = O(L · n log n) | O(n) pointers |
 | Parent lookup | 0 | 0 | n × (copy O(L) + binary search O(L log n)) = O(L · n log n) | O(L) transient |
 | Inode uniqueness | 0 | 0 | O(n log n) | O(n) |
-| Extent sorting and checks | 0 | 0 | Σ eᵢ log eᵢ ≤ E log E, plus O(E) | in place |
-| **Mount total** | | | **O(G + B + S + E log E + L · n log n)**, independent of H | O(W + B + S + n) |
+| Extent order and checks | 0 | 0 | O(E) for sorted arrays (all snapshots written since Milestone 3); Σ eᵢ log eᵢ ≤ E log E for unsorted Milestone 2 snapshots | in place |
+| **Mount total** | | | **O(G + B + S + E + L · n log n)** (E log E for Milestone 2 snapshots), independent of H | O(W + B + S + n) |
 
 Mount time is never constant. Discovery is history-independent and, for a
 clean tail, bounded by the format constants. Every other phase grows with the

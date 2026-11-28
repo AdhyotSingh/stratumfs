@@ -4,6 +4,7 @@
 #include "snapshot.h"
 #include "namespace.h"
 #include "format.h"
+#include "extent.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -66,7 +67,8 @@ static int by_index_cmp(const void *a, const void *b)
  * files and directories only, directories without data, and extents unique
  * and within the file size (a stale extent past EOF would resurface old
  * bytes after a truncate-extend). Sorting makes this O(n log n) in the number
- * of nodes; extents are left sorted by index, which is semantically neutral.
+ * of nodes. Extents are left sorted by index (the in-memory invariant of
+ * extent.h): O(E) when already sorted, O(E log E) otherwise.
  */
 int snapshot_validate(State *s)
 {
@@ -86,7 +88,9 @@ int snapshot_validate(State *s)
         else if (!strcmp(x->path, "/") && (!dir || x->ino != 1)) r = -EIO;
         else if (dir && (x->size || x->count)) r = -EIO;
         else if (x->count) {
-            qsort(x->ext, x->count, sizeof *x->ext, by_index_cmp);
+            /* Writers since Milestone 3 keep extents sorted, which is checked
+             * in O(E); Milestone 2 stored them in insertion order. */
+            if (!extent_sorted(x)) qsort(x->ext, x->count, sizeof *x->ext, by_index_cmp);
             uint64_t chunks = x->size / PAYLOAD + (x->size % PAYLOAD != 0);
             for (size_t k = 0; !r && k < x->count; k++)
                 if (x->ext[k].index >= chunks || x->ext[k].address == NONE ||

@@ -32,7 +32,7 @@ export ASAN_OPTIONS  ?= detect_leaks=1:halt_on_error=1:abort_on_error=0:exitcode
 export UBSAN_OPTIONS ?= print_stacktrace=1:halt_on_error=1:exitcode=87
 
 .PHONY: help all test clean release test-release asan test-asan ubsan test-ubsan \
-        integration integration-asan integration-ubsan crash-campaign diag-recovery bench check check-fuse \
+        integration integration-asan integration-ubsan crash-campaign diag-recovery bench bench-extent check check-fuse \
         docker-image docker-build docker-test docker-check docker-shell docker-interop FORCE
 
 all: $(BUILD)/stratumfs
@@ -76,10 +76,17 @@ $(BUILD)/format_test: tests/format_test.c tests/check.h $(FS) $(BUILD)/.flags
 $(BUILD)/snapshot_tool: tests/snapshot_tool.c $(FS) $(BUILD)/.flags
 	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/snapshot_tool.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 
-test: $(BUILD)/strand_test $(BUILD)/fs_test $(BUILD)/format_test
+$(BUILD)/extent_test: tests/extent_test.c tests/check.h $(FS) $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) $(FUSE_CFLAGS) -o $@ tests/extent_test.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
+
+$(BUILD)/extent_bench: bench/extent_bench.c src/extent.c src/extent.h $(BUILD)/.flags
+	$(CC) $(ALLFLAGS) -o $@ bench/extent_bench.c src/extent.c
+
+test: $(BUILD)/strand_test $(BUILD)/fs_test $(BUILD)/format_test $(BUILD)/extent_test
 	$(TIMEOUT) $(BUILD)/strand_test
 	$(TIMEOUT) $(BUILD)/fs_test
 	$(TIMEOUT) $(BUILD)/format_test
+	$(TIMEOUT) $(BUILD)/extent_test
 
 clean:
 	rm -rf build
@@ -96,11 +103,11 @@ release:
 test-release:
 	$(MAKE) $(RELEASE_FLAGS) all test
 asan:
-	$(MAKE) $(ASAN_FLAGS) all build/asan/strand_test build/asan/fs_test build/asan/format_test
+	$(MAKE) $(ASAN_FLAGS) all build/asan/strand_test build/asan/fs_test build/asan/format_test build/asan/extent_test
 test-asan:
 	$(MAKE) $(ASAN_FLAGS) all test
 ubsan:
-	$(MAKE) $(UBSAN_FLAGS) all build/ubsan/strand_test build/ubsan/fs_test build/ubsan/format_test
+	$(MAKE) $(UBSAN_FLAGS) all build/ubsan/strand_test build/ubsan/fs_test build/ubsan/format_test build/ubsan/extent_test
 test-ubsan:
 	$(MAKE) $(UBSAN_FLAGS) all test
 
@@ -129,6 +136,8 @@ $(BUILD)/fsbench: bench/fsbench.c bench/adapter.h bench/adapter_m3.c tests/check
 	    -o $@ bench/fsbench.c bench/adapter_m3.c $(FS_SRCS) device/strand.c $(FUSE_LIBS)
 bench: $(BUILD)/fsbench
 	$(BUILD)/fsbench $(BENCH_ARGS)
+bench-extent: $(BUILD)/extent_bench
+	$(BUILD)/extent_bench $(BENCH_OUT)
 
 # Everything that does not need FUSE, then everything that does.
 check:

@@ -95,3 +95,54 @@ Emulated amd64 timings are not reported: QEMU emulation dominates them.
 
 Raw results: `bench/results/m2_baseline_aarch64.json` (5 repetitions).
 Comparisons with later revisions are added below as they are measured.
+
+## Extent indexing
+
+Each file maps chunk indices to DATA blocks: one `Extent` per allocated
+65,496-byte chunk, holes have none. Since Milestone 3 the array is kept
+**sorted by strictly increasing chunk index** (so it has no duplicates) by
+every operation, and all of them share one lower-bound binary search
+(`src/extent.c`).
+
+| Operation | Milestone 2 | Milestone 3 |
+|---|---|---|
+| Lookup (`extent_find`) | O(E) comparisons, linear scan | **O(log E)** comparisons |
+| Insert into a hole (`extent_set`) | O(E) scan, then append (unsorted) | O(log E) search + **O(E − i) element move** + realloc |
+| Insert past the last chunk (appending writes) | O(E) scan | O(log E), no move |
+| Replace a mapping | O(E) scan | O(log E), no move |
+| Truncate | O(E) filter | O(log E): the kept extents are a prefix |
+| Snapshot encoding / decoding | O(E) | O(E) |
+| Validation at mount | O(E log E) sort + O(E) checks | O(E) order check (+ O(E log E) sort only for unsorted Milestone 2 snapshots) + O(E) checks |
+| Memory | 16 bytes per extent | 16 bytes per extent (unchanged) |
+
+Not everything is logarithmic. Insertion into the middle of a large file
+still moves elements, and every mutation still copies and re-serializes the
+whole snapshot (O(total metadata)), which dominates writes to large files.
+
+**Fixture-level microbenchmark** (`make bench-extent`,
+`bench/extent_bench.c`; raw: `bench/results/extent_lookup_aarch64.json`).
+Not end-to-end: it times lookups on in-memory arrays. E extents at even
+indices, uniformly random keys over [0, 2E) (half are holes), the
+Milestone 2 loop copied verbatim; median of 5 runs, arm64, warm caches:
+
+| E | linear (M2) ns / lookup | comparisons | binary ns / lookup | comparisons | speed-up |
+|---|---|---|---|---|---|
+| 10 | 9.3 | 7.8 | 27.3 | 4.5 | **0.3× (slower)** |
+| 100 | 44.8 | 75.2 | 49.5 | 7.7 | 0.9× |
+| 1,000 | 377.7 | 749.4 | 74.5 | 11.0 | 5.1× |
+| 10,000 | 3,478.9 | 7,523 | 101.0 | 14.4 | 34× |
+| 100,000 | 35,277.6 | 74,331 | 145.8 | 17.7 | 242× |
+
+Building a map of E extents (ns per insert):
+
+| E | sorted, appending | sorted, random order | sorted, front inserts | M2, random order |
+|---|---|---|---|---|
+| 1,000 | 27.2 | 167.8 | 191.2 | 271.1 |
+| 10,000 | 29.1 | 986.4 | 1,862.2 | 2,340.1 |
+| 100,000 | 24.2 | 11,832.0 | 23,866.0 | 23,103.3 |
+
+Comparisons follow log₂ E as expected (`tests/extent_test.c` checks the
+bound at E = 100,000). For tiny files the binary search is slower than the
+linear scan (by about 18 ns, including the diagnostic counter), which is
+negligible against a block read. Front insertion costs as much as the old
+linear insert; appending writes, the common case, cost nothing extra.

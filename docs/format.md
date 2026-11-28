@@ -96,9 +96,11 @@ The stream must end exactly after the last record. After decoding, the
 namespace is validated as a whole (unique paths, every parent present and a
 directory; [design.md](design.md#recovery)).
 
-**Extent order.** Extents are stored in each file's in-memory order, which
-is insertion order. The decoder accepts any order (it sorts, then rejects
-duplicates).
+**Extent order.** Writers since Milestone 3 store each file's extents in
+strictly increasing chunk-index order (the in-memory invariant). Milestone 2
+stored them in insertion order. The decoder accepts any order: it checks
+order in O(E), sorts only if needed, then rejects duplicates, so both
+decode identically.
 
 Golden vector (`tests/format_test.c`; produced independently of the C
 encoder): next inode `0x0102030405060708`; inode 3, `0o100644`, size
