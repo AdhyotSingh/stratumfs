@@ -67,19 +67,9 @@ None of the course-provided material is in this repository:
 * **Build and documentation.** The build system, the Docker environment and
   all documentation are new.
 
-## Development tools
+## Development Tools
 
-AI coding tools were used both during the original coursework (which the
-course permitted) and during the later engineering extensions, including
-Milestone 3: the storage backend, the file system's later structure, tests,
-benchmarks, build system and documentation.
-
-Before Milestone 3, every change was reviewed by the author before it was
-committed. Milestone 3 used a different workflow: the author authorized an
-AI coding assistant in advance to create a series of local commits, each
-after its own automated validation, without a review of each change before
-it was committed. The complete Milestone 3 history then undergoes technical
-review and the author's own review before it is published.
+AI-assisted development tools were used as part of the development process.
 
 ## Validation against course tests
 

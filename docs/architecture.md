@@ -23,26 +23,43 @@ commit protocol in [design.md](design.md).
 
 ```mermaid
 flowchart TD
-    main --> fuse_ops
-    main --> transaction
-    fuse_ops --> transaction
-    fuse_ops --> namespace
-    transaction --> snapshot
-    transaction --> namespace
-    transaction --> store
-    snapshot --> namespace
-    snapshot --> store
-    snapshot --> format
-    store --> format
-    store --> cache
-    namespace --> extent
-    namespace --> store
-    store --> strand[device/strand]
+    app["Application"] -->|"system calls"| vfs["Linux VFS + FUSE kernel module"]
+    vfs -->|"FUSE requests, one at a time (-s)"| fuse_ops
+    subgraph daemon["stratumfs daemon (src/)"]
+        main["main<br/>command line, startup"] -->|"registers callbacks"| fuse_ops["fuse_ops<br/>kernel-facing callbacks"]
+        main -->|"open, recover, close"| transaction
+        fuse_ops -->|"txn_begin / txn_finish, fs_sync"| transaction["transaction<br/>owns live state, committed root,<br/>degraded mode; sole publisher"]
+        fuse_ops -->|"lookups, reads, mutations of the candidate"| namespace["namespace<br/>nodes, paths, file data"]
+        transaction -->|"encode, write META pages, load"| snapshot["snapshot<br/>META chains, recovery, validation"]
+        transaction -->|"copy, collect"| namespace
+        transaction -->|"COMMIT append, fsync, drop cache"| store
+        snapshot -->|"byte codec"| format["format<br/>little-endian encoding, version"]
+        snapshot -->|"META reads and appends"| store
+        snapshot -->|"path checks, state_dispose"| namespace
+        snapshot -->|"order check"| extent
+        namespace -->|"chunk map"| extent["extent<br/>sorted index, binary search"]
+        namespace -->|"DATA reads and appends"| store["store<br/>typed block I/O, retry budget"]
+        store -->|"block headers"| format
+        store -.->|"optional, off by default"| cache["cache<br/>verified DATA payloads, LRU"]
+        format -.->|"state_dispose on a failed decode"| namespace
+    end
+    store -->|"append, read, sync"| strand["device/strand<br/>append-only frames"]
+    strand --> img[("image file")]
 ```
 
-The graph is acyclic. The only module that changes the live state, the
-authoritative root or degraded mode is `transaction`; lower modules receive
-what they need as arguments.
+Solid arrows are calls; the dotted `store → cache` edge exists only when a
+cache is configured. The graph has one cycle, drawn dotted: when
+`fmt_decode_snapshot` (format) rejects a stream part-way, it frees the
+partially built state with `state_dispose` (namespace), and namespace reaches
+format through store. It is a cleanup call, not a layering dependency in
+either direction of data flow; no other module calls upward. (Milestone 3
+documents described the graph as acyclic and omitted this edge and the
+`snapshot → extent`, `fuse_ops → store` and `main → store/cache/format`
+calls; Milestone 4 corrected the diagram to match the source.)
+
+The only module that changes the live state, the authoritative root or
+degraded mode is `transaction`; lower modules receive what they need as
+arguments.
 
 ## State and ownership
 
@@ -92,6 +109,36 @@ fuse_ops callback
           live = t.s
 ```
 
+The same lifecycle as a decision diagram, including both failure classes:
+failures **before** the COMMIT append leave the previous root authoritative;
+a failure **after** it (the `--sync` durability confirmation) cannot
+unpublish anything.
+
+```mermaid
+flowchart TD
+    req["mutating FUSE request"] --> deg{"degraded or<br/>device poisoned?"}
+    deg -->|"yes"| erofs["return EROFS<br/>nothing appended"]
+    deg -->|"no"| copy["txn_begin: copy live state into a private candidate;<br/>record root = committed"]
+    copy --> mut["namespace mutation on the candidate;<br/>new DATA blocks appended, each recording root"]
+    mut --> ok1{"failed?"}
+    ok1 -->|"yes"| discard["discard candidate; root and live state unchanged;<br/>degrade only if the device is now poisoned;<br/>return the error"]
+    ok1 -->|"no"| meta["encode snapshot; append META pages, last page first"]
+    meta --> ok2{"failed?"}
+    ok2 -->|"yes"| discard
+    ok2 -->|"no"| bar{"--sync?"}
+    bar -->|"yes"| fs1["fsync barrier"]
+    fs1 -->|"fails"| deg1["degrade; return EIO;<br/>nothing published"]
+    fs1 -->|"ok"| commit
+    bar -->|"no"| commit["append COMMIT naming the first META page"]
+    commit -->|"fails"| discard
+    commit -->|"succeeds"| pub["PUBLICATION POINT<br/>committed = COMMIT offset; candidate becomes live;<br/>never rolled back"]
+    pub --> dur{"--sync?"}
+    dur -->|"no"| done["return success<br/>(published, durable only after fsync)"]
+    dur -->|"yes"| fs2["fsync: durability confirmation"]
+    fs2 -->|"ok"| done2["return success (fsync succeeded)"]
+    fs2 -->|"fails"| deg2["degrade; return EIO;<br/>the new state stays published"]
+```
+
 `publish()` in `src/transaction.c` is the only code that appends a COMMIT
 (apart from tests that forge images) and the only code that assigns
 `committed` after mounting. Every staged block records the root its
@@ -117,20 +164,59 @@ mutation, and reads continue from the live state.
 | `store_read_data(off, out)` | A DATA block of exactly one chunk |
 | `store_last`, `store_sync`, `store_poisoned`, `store_stats` | Thin wrappers over the device |
 
+## Recovery (mount)
+
+Mounting reads the newest block and the snapshot it names; it never walks
+older snapshots or history. Costs: [reliability.md](reliability.md#recovery-complexity).
+
+```mermaid
+flowchart TD
+    open["strand_open: check the superblock"] --> scan["scan backward from the end of the file:<br/>trailers locate complete-frame candidates"]
+    scan --> cls{"newest candidate"}
+    cls -->|"none: empty device"| fmt["format: root directory, first COMMIT"]
+    cls -->|"complete but corrupt"| refuse1["refuse: ENOTRECOVERABLE<br/>(--discard-corrupt-tail: open the newest intact<br/>block before the damage, data-losing)"]
+    cls -->|"valid"| newest["read the newest block"]
+    refuse1 -.->|"override"| newest
+    newest --> ver{"StratumFS format 1?"}
+    ver -->|"other version"| refuse2["refuse: ENOTSUP; image unchanged"]
+    ver -->|"not StratumFS"| refuse3["refuse: EIO"]
+    ver -->|"yes"| root{"block type"}
+    root -->|"COMMIT"| r1["root = this block"]
+    root -->|"DATA or META"| r2["root = its recorded root field"]
+    r2 -->|"NONE: no commit ever completed"| fmt
+    r1 --> chain["read that COMMIT and its META chain<br/>(offsets strictly decreasing)"]
+    r2 --> chain
+    chain --> decode["decode fields; validate the namespace and extents"]
+    decode -->|"invalid or damaged"| refuse3
+    decode -->|"valid"| mounted["mounted: live state and authoritative root"]
+```
+
 ## DATA read path
 
+```mermaid
+flowchart TD
+    rd["read(offset, size)"] --> clamp["clamp to EOF; split into 65,496-byte chunks"]
+    clamp --> find["extent_find: binary search of the sorted extent array"]
+    find -->|"no extent: hole"| zeros["zeros, no I/O"]
+    find -->|"extent found"| en{"DATA cache enabled?<br/>(off by default)"}
+    en -->|"yes"| get{"cache_get(block offset)"}
+    get -->|"hit"| copy1["copy cached payload<br/>no device read, no re-verification"]
+    get -->|"miss"| dev
+    en -->|"no"| dev["strand_read: frame checksums"]
+    dev --> chk{"format-1 DATA header,<br/>exactly one chunk?"}
+    chk -->|"no, or read failed"| eio["EIO for the whole request; never cached"]
+    chk -->|"yes"| adm{"cache enabled?"}
+    adm -->|"yes"| put["cache_put: admit a copy<br/>(allocation failure only skips caching)"]
+    adm -->|"no"| copy2["copy payload"]
+    put --> copy2
+```
+
 `fs_read` → `ns_read` (EOF clamp, chunk loop) → `ns_chunk` → `extent_find`
-(binary search; hole: zeros, no I/O) → `store_read_data`:
-
-1. with a cache: `cache_get(offset)`; a hit copies the payload and returns,
-   without device I/O or verification;
-2. `strand_read` (checksummed frame) → header checks (StratumFS block of
-   format 1, type DATA, exactly one chunk); failure: `EIO`, nothing cached;
-3. with a cache: `cache_put(offset, payload)` (failure only skips caching).
-
-A request that needs a damaged chunk fails as a whole with `EIO`. Writes use
-the same path to read a partially covered chunk (read-modify-write); the new
-block they append is not admitted until it is read.
+→ `store_read_data`. A request that needs a damaged chunk fails as a whole
+with `EIO`. Writes use the same path to read a partially covered chunk
+(read-modify-write); the new block they append is not admitted to the cache
+until it is read. A cache hit is served without device I/O and without
+re-verification ([reliability.md](reliability.md#data-cache-and-integrity)).
 
 ## Testing interfaces
 

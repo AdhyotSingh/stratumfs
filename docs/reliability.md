@@ -416,7 +416,7 @@ and E log E sorting terms.
 | 8 | Untrusted image contents are validated before use | device header and length checks; snapshot field checks before allocation; semantic validation; limits enforced at creation too | 27 malformed snapshots, 3,000 mutated images, forged frames, superblock cases, reachable corruption; under ASan and UBSan |
 | 9 | Detectable committed-state corruption is not silently ignored | tail classification, the overlap rule, checksummed reads, read-or-fail for damaged DATA | `corruption-policy`, `overlapping-forgeries`, `reachable_corruption_test`, `t_corrupt_tail_refused`, `t_reachable_corruption`; ambiguous cases 8–9 remain |
 | 10 | Handles and references stay consistent across failures | the reference is taken only after publication; `release` works in degraded mode | `handle_reference_test`, `t_create_sync_failure`, `t_open_after_unlink` |
-| 11 | Semantics hold across mount, failure and recovery | — | 25 integration tests; 4 × 100-round campaigns per architecture |
+| 11 | Semantics hold across mount, failure and recovery | — | 26 integration tests (plain, ASan, UBSan, with cache, with cache under ASan); 100-round campaigns per seed (101, 202, 303, ASan 404) per architecture, with and without the cache |
 
 ## Regression workflow
 
@@ -425,10 +425,10 @@ the targets.
 
 | Command | What it runs |
 |---|---|
-| `make WERROR=1 all test` | Debug build with `-Werror`; device tests (14 groups), filesystem tests (11 sections) and format tests (7 sections) |
+| `make WERROR=1 all test` | Debug build with `-Werror`; device tests (14 groups), filesystem tests (11 sections, run uncached and with a 16 MiB DATA cache), format tests (7 sections), extent tests (5 sections) and cache tests (9 sections) |
 | `make test-release` | The same tests built with `-DNDEBUG`, in `build/release` |
 | `make test-asan` / `make test-ubsan` | Unit tests under AddressSanitizer (with LeakSanitizer) / UndefinedBehaviorSanitizer |
-| `make integration` | 25 real-kernel FUSE tests |
+| `make integration` | 26 real-kernel FUSE tests (`integration-cache`, `integration-cache-asan` and `crash-campaign-cache` repeat them with `--cache-mib 16`) |
 | `make integration-asan` / `integration-ubsan` | The same against an instrumented daemon; a sanitizer report or exit status 86/87 fails the test |
 | `make crash-campaign SEEDS="..." ROUNDS=100` | Seeded, model-based randomized crash campaign through FUSE |
 | `make diag-recovery` | Recovery-cost diagnostics |

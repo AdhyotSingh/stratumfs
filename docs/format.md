@@ -36,6 +36,38 @@ The first 8 bytes of every StratumFS block are the ASCII bytes
 | `STRATFS` | anything else | a StratumFS block of another version | `ENOTSUP` |
 | anything else | — | not a StratumFS block | `EIO` (corrupt) |
 
+## Layout of an image
+
+```
+image file: append-only, offsets grow to the right
+
++------------+--------+--------+----------+---------+--------+--------+----------+----------+
+| superblock | DATA   | META   | COMMIT 1 | DATA    | META   | META   | COMMIT 2 | DATA     |
+| 64 bytes   | chunk0 |        |          | chunk0' | page 2 | page 1 |          | (staged) |
++------------+--------+--------+----------+---------+--------+--------+----------+----------+
+             \___ transaction 1 _______/  \______ transaction 2, published _____/  never
+                                                                                   committed
+COMMIT 2.next ......... -> META page 1 -> META page 2 (stream order; written last page first)
+META extents .......... -> DATA chunk0' (and any older DATA blocks still in use)
+root field of every block staged by transaction 2 -> COMMIT 1 (the root it started from)
+root field of the staged DATA -> COMMIT 2, so recovery from it reads COMMIT 2
+DATA chunk0 and transaction 1's META: superseded; never read again, never reclaimed
+```
+
+Every box is one strand frame. The device frames each block
+([device.md](device.md#on-disk-format)); the StratumFS block is the frame's
+payload:
+
+```
++---------------------+--------------------------------------------+-----------+-------------+
+| strand header, 32 B | payload = one StratumFS block              | zero pad  | trailer, 8B |
+| "SBLK", length,     | 40-byte header: "STRATFS1", type, root,    | to a      | frame size, |
+| sequence, previous, | next, used; then the body (DATA chunk,     | multiple  | "SEND"      |
+| payload and header  | META page, or nothing for a COMMIT)        | of 8      |             |
+| CRC-32 (salted)     |                                            |           |             |
++---------------------+--------------------------------------------+-----------+-------------+
+```
+
 ## Block header (40 bytes, every block)
 
 | Offset | Size | Field | Constraint |

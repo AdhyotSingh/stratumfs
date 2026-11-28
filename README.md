@@ -1,212 +1,245 @@
 # StratumFS
 
-A crash-consistent, log-structured userspace filesystem with copy-on-write
-snapshots, atomic commits, and history-independent recovery.
+StratumFS is a log-structured userspace file system for Linux, written in C11
+on libfuse3. It features copy-on-write metadata snapshots, atomic transaction
+publication, corruption-aware recovery and an independent append-only storage
+backend, Strand.
 
-StratumFS is a FUSE file system for Linux that stores all of its state as
-immutable blocks on an append-only device. Every mutation publishes a
-complete metadata snapshot with a single atomic append. After a crash at any
-point, the file system recovers exactly the last committed state, and finding
-that state does not depend on how much history the device holds.
+Every change is published by appending one COMMIT block to an immutable log,
+so after a crash at any point the file system recovers exactly the last
+committed state, without walking its history. It is an engineering and
+portfolio project, not production storage software
+([limitations](#limitations)).
 
-> **Status:** early development (Milestone 3 of 4). The core file system, an
-> independent storage backend, a reliability and regression baseline (fault
-> injection, sanitizers, real-kernel FUSE tests), a modular architecture, a
-> versioned portable on-disk format, sorted extent indexing, an optional
-> DATA cache and comparative benchmarks are in place. Publication-quality
-> benchmarks and CI are still to come.
+## Highlights
 
-## How it works
+| Area | What it does |
+|---|---|
+| **Append-only storage backend** | Strand stores checksummed, offset-bound frames in a regular file, finds the newest block from the end of the image, and reconciles failed writes byte for byte ([device.md](docs/device.md)) |
+| **Atomic publication** | Every mutating request stages new DATA and META blocks, then publishes a complete metadata snapshot with a single COMMIT append ([design.md](docs/design.md)) |
+| **Explicit failure semantics** | Bounded write retries, device poisoning when an outcome is unknown, a read-only degraded mode, and publication kept distinct from durability (`--sync`, `fsync(2)`) ([reliability.md](docs/reliability.md)) |
+| **Defensive recovery** | Complete-but-corrupt tail frames refuse the mount instead of silently rolling back; every snapshot field and the whole namespace are validated before use |
+| **Deterministic fault injection** | Seeded write faults, crash points (after or in the middle of an append) and ambiguous-write modes, usable both in process and against the real daemon |
+| **Portable format** | Explicit little-endian encoding with a format version in every block; identical bytes on arm64 and x86-64; Milestone 2 images remain readable and writable ([format.md](docs/format.md)) |
+| **Extent indexing** | Sorted per-file extent arrays with binary-search lookup |
+| **Optional DATA cache** | A bounded LRU cache of verified, immutable data blocks, scoped to one device instance and off by default |
+| **Validation** | Unit, real-kernel FUSE, sanitizer and randomized crash testing on native arm64 and emulated amd64 |
+
+## Selected performance results
+
+Measured on an Apple Silicon laptop in a Docker Desktop VM (native arm64),
+warm host page cache, medians of 5 runs. Full methodology, every workload,
+regressions and raw data: [performance.md](docs/performance.md).
+
+![Random 4 KiB reads through FUSE](docs/assets/fuse_random_read.svg)
+
+- **Reads through FUSE.** With a 64 MiB DATA cache, random 4 KiB reads of a
+  16 MiB file fall from 315 µs to 79 µs (−75 %) at the median, also when the
+  kernel page cache is kept out of the way. This is the cache's favourable
+  case: the file fits in it. Without the cache, Milestone 3 reads like
+  Milestone 2.
+- **Large fragmented files.** Binary search cuts extent comparisons by
+  98.5–99.98 % for files of 1,000–100,000 extents (Milestone 2 counts are
+  computed for its linear loop) and speeds up reads that straddle chunk
+  boundaries at 100,000 extents by 24 %. Mounting such a file takes half as
+  long, because validation now checks the order in linear time instead of
+  always sorting.
+- **Costs, also measured.** Explicit encoding makes whole-chunk writes to
+  10,000+-extent files 3–7 % slower; a cache smaller than the working set
+  adds 1.7 %; and every mutation rewrites the full metadata snapshot, so a
+  4 KiB overwrite appends 16–21× its size and creating a file in a
+  10,000-file namespace appends 0.9 MB.
+
+<table><tr>
+<td><img src="docs/assets/cache_working_set.svg" alt="DATA cache against working-set size"></td>
+<td><img src="docs/assets/extent_comparisons.svg" alt="Extent lookup comparisons"></td>
+</tr></table>
+
+## Architecture
+
+```mermaid
+flowchart TD
+    app["Application"] -->|"system calls"| kernel["Linux VFS + FUSE"]
+    kernel -->|"one request at a time"| ops["fuse_ops<br/>callbacks"]
+    ops --> txn["transaction<br/>live state, committed root,<br/>publication, degraded mode"]
+    ops --> ns["namespace<br/>nodes, paths, file data"]
+    txn --> snap["snapshot<br/>META chains, recovery, validation"]
+    txn --> ns
+    ns --> ext["extent<br/>sorted index, binary search"]
+    snap --> fmt["format<br/>little-endian encoding"]
+    ns --> store["store<br/>typed block I/O, retries"]
+    snap --> store
+    txn --> store
+    store -.->|"optional"| cache["cache<br/>verified DATA blocks"]
+    store --> strand["Strand device<br/>append-only frames"]
+    strand --> img[("image file")]
+```
+
+Nine modules in `src/` (`main` is not shown), plus the Strand device in
+`device/`. Module responsibilities, ownership rules and the complete call
+graph are in [architecture.md](docs/architecture.md).
+
+## Storage and transactions
+
+The image is a log of immutable blocks. A file's data lives in 64 KiB DATA
+chunks; the whole namespace is serialized into META pages; a COMMIT names the
+first META page and thereby publishes that snapshot.
 
 ```mermaid
 flowchart LR
-    K[Kernel VFS] -->|FUSE| F[stratumfs<br/>src/*.c]
-    F -->|append / read whole blocks| D[strand device<br/>device/strand.c]
-    D -->|pwrite / pread / fsync| I[(image file)]
+    w["mutating request"] --> data["append DATA<br/>(changed chunks)"]
+    data --> meta["append META<br/>(full snapshot)"]
+    meta --> commit["append COMMIT<br/>= publication"]
+    commit --> sync["fsync<br/>(--sync or fsync(2))<br/>= durability"]
 ```
 
-* **Append-only, immutable storage.** The [strand device](docs/device.md)
-  only appends variable-length blocks (≤ 64 KiB) and returns each block's
-  offset as its permanent name. Every block is checksummed and bound to its
-  offset.
-* **Copy-on-write.** File data lives in 64 KiB DATA chunks. A write appends
-  replacement chunks; the old ones are never touched.
-* **Atomic commit.** Each operation appends its new DATA blocks, then its full
-  metadata snapshot (META pages), then one COMMIT block. Nothing is visible
-  until the COMMIT append completes.
-* **History-independent recovery.** Every staged block records the last
-  committed root. Mounting has three costs, none of which grows with
-  overwritten data, deleted files or old snapshots:
-  1. *Newest-block discovery.* When the image ends with a complete frame
-     (the normal case), the device reads one trailer and one frame. When it
-     ends with bytes left by failed or torn appends, the device scans
-     backward over them, costing time proportional to that trailing garbage.
-  2. *Committed-root lookup.* The newest block names the committed COMMIT,
-     so finding it takes two block reads.
-  3. *Metadata reconstruction.* This is proportional to the size of the
-     live metadata snapshot (live files, path lengths, extents).
+- Nothing is overwritten. Blocks staged by a transaction record the root they
+  were built on, so a crash before the COMMIT append leaves the previous
+  snapshot authoritative, and recovery finds the root from the newest block
+  without scanning history.
+- The COMMIT append returning success is the publication point; it is never
+  rolled back. Durability is a separate step: only a successful `fsync`
+  (`--sync` mode or the application's `fsync(2)`) confirms it.
+- If a write's outcome cannot be determined, or an `fsync` fails, the file
+  system refuses further modifications (`EROFS`) until it is remounted.
 
-Details: [docs/design.md](docs/design.md) (commit protocol, recovery
-argument), [docs/format.md](docs/format.md) (byte-level format, versioning,
-compatibility), [docs/architecture.md](docs/architecture.md) (modules) and
-[docs/device.md](docs/device.md) (device format, failure model, durability).
+Details: the commit protocol and crash argument in
+[design.md](docs/design.md), byte layouts in [format.md](docs/format.md), the
+failure matrix in [reliability.md](docs/reliability.md), and diagrams of the
+transaction lifecycle, recovery and read path in
+[architecture.md](docs/architecture.md).
 
-## Durability
+## Quick start
 
-By default a completed operation survives **process crashes**, including
-`kill -9` at any instant; the tests verify this.
-
-`--sync` adds explicit durability barriers: an `fsync` before each COMMIT
-append, so the commit cannot be persisted ahead of the blocks it references,
-and an `fsync` after it. These barriers are intended to make commits survive
-power loss and OS crashes, but **no power-loss guarantee is claimed**. The
-behavior is reasoned from the design, has not been tested by cutting power,
-and is only as strong as `fsync` on the host.
-
-A completed operation is *published* (it survives a process crash) but is
-not *durable* until it has been fsynced: use `fsync(2)`, which StratumFS
-implements, or mount with `--sync`. `close(2)` gives no durability.
-
-When the outcome of a write cannot be determined, or an `fsync` fails, the
-file system stops accepting modifications (`EROFS`) until it is remounted,
-rather than building on a state it cannot vouch for. Write faults are
-retried a bounded number of times (32) and then reported as `EIO`. See
-[reliability.md](docs/reliability.md#publication-durability-and-application-level-synchronization) for the full
-matrix of outcomes.
-
-## Supported operations
-
-create, open, read, write (including sparse writes), truncate (shrink and
-regrow), unlink (including open-after-unlink), mkdir, rmdir, rename (files
-and whole directory trees, `RENAME_NOREPLACE`), getattr, readdir, utimens.
-
-Not supported: symlinks, hard links, chmod/chown, extended attributes.
-
-## Build and run
-
-StratumFS needs Linux with libfuse3. On other hosts, use Docker; the image
-builds natively on arm64 and amd64.
+StratumFS needs Linux with FUSE 3. On Debian 12 or Ubuntu 24.04:
 
 ```sh
-make docker-test        # -Werror build, device and file system tests, in a container
-make docker-check       # the whole regression workflow, including FUSE (privileged container)
-make docker-shell       # interactive shell with /dev/fuse available
-```
-
-Inside a Linux environment with `gcc`, `pkg-config` and `libfuse3-dev`:
-
-```sh
-make                    # builds build/stratumfs
-make test               # device tests and in-process file system tests
-make check              # also release (-DNDEBUG), ASan and UBSan builds of the tests
-make check-fuse         # real-kernel FUSE tests (plain, ASan, UBSan) and crash campaigns
+sudo apt-get install gcc make pkg-config libfuse3-dev fuse3 python3
+git clone https://github.com/AdhyotSingh/stratumfs.git && cd stratumfs
+make                                    # builds build/stratumfs
 
 mkdir -p mnt
-./build/stratumfs disk.img mnt -f &     # creates disk.img on first use
+./build/stratumfs disk.img mnt -f &     # creates and formats disk.img on first use
 echo hello > mnt/greeting
+mkdir mnt/docs && cp README.md mnt/docs/
+ls -l mnt mnt/docs
+fusermount3 -u mnt                      # unmount; the daemon exits
+
+./build/stratumfs disk.img mnt -f &     # remount: the committed state is recovered
+cat mnt/greeting
 fusermount3 -u mnt
 ```
 
 Usage: `stratumfs [--sync] [--discard-corrupt-tail] [--cache-mib N] IMAGE
-MOUNTPOINT [FUSE options]`. StratumFS always runs FUSE single-threaded.
+MOUNTPOINT [FUSE options]`.
 
-`--cache-mib N` enables a bounded cache of up to N MiB of verified file data
-blocks (off by default). Cache hits skip the device and its checksum, so
-storage damage that occurs after a block was cached goes unnoticed until
-a remount; see [performance.md](docs/performance.md#data-cache).
+| Option | Effect |
+|---|---|
+| `--sync` | `fsync` before and after every COMMIT, so a successful call has been fsynced (not a proven power-loss guarantee) |
+| `--cache-mib N` | DATA cache of up to N MiB of verified blocks (0–65,536; default 0, off). Cache hits are not re-verified; see [performance.md](docs/performance.md#data-cache) |
+| `--discard-corrupt-tail` | **Potentially data-losing** override for a mount refused because the newest block is corrupt; copy the image first ([reliability.md](docs/reliability.md#--discard-corrupt-tail-an-explicit-data-losing-override)) |
 
-`--discard-corrupt-tail` is an explicit, **potentially data-losing**
-override for a mount that was refused because the newest block is corrupt.
-It can expose an older state. Copy the image before using it; see
-[reliability.md](docs/reliability.md#--discard-corrupt-tail-an-explicit-data-losing-override).
+**macOS, Windows or any host with Docker** (Docker Desktop works):
 
-## Testing and fault injection
+```sh
+make docker-test      # build with -Werror and run the unit tests in a Debian 12 container
+make docker-shell     # interactive shell with FUSE available; inside it:
+                      #   cp -r /src /tmp/w && cd /tmp/w && make clean all   (then as above)
+```
 
-All tests are independent of the original coursework's test suites.
+The FUSE container is not privileged: it gets the FUSE device and one
+capability, `--device /dev/fuse --cap-add SYS_ADMIN`, plus `--security-opt
+apparmor=unconfined`, which matters on AppArmor hosts such as Ubuntu.
+Mounting FUSE inside a container requires `CAP_SYS_ADMIN`.
 
-* **Device** (`tests/strand_test.c`, 14 groups): size limits, invalid
-  offsets, reopen, crashes after and during an append, a torn tail at 446 cut
-  points, superblock and frame corruption, forged and overlapping-forged
-  frames, failpoints (definite faults, byte-exact read-back of
-  partial / complete / foreign / unverifiable writes, ENOSPC, fsync),
-  single-writer locking, a 3,000-image deterministic mutation corpus, and
-  discovery cost.
-* **File system, in process** (`tests/fs_test.c`):
-  * semantics;
-  * 18 deterministic crash boundaries: every append of a three-chunk write
-    and of a two-page rename, both after and during the append, with 40%
-    write faults;
-  * bounded retries;
-  * persistent failure at every append stage of ten operations;
-  * ambiguous appends;
-  * `--sync` publication and durability failures;
-  * file-handle references across failures;
-  * path and inode limits;
-  * application `fsync`;
-  * 27 malformed snapshots and corruption of blocks reachable from a valid
-    commit.
-* **Format** (`tests/format_test.c`): golden byte vectors for headers and
-  snapshots, canonical round trips, every truncation, field boundaries,
-  reserved flags, maximum sizes, and refusal of other format versions
-  without modifying the image.
-* **Real kernel** (`tests/integration_test.py`): 25 FUSE tests through
-  ordinary system calls (namespace, data, handles, persistence, injected
-  failures, `fsync`, corrupt tails and the override, reachable corruption,
-  unsupported format versions, startup errors), with deadlines and a
-  watchdog. The suite also runs with the DATA cache enabled and against
-  sanitizer-instrumented daemons.
-* **Extents and cache** (`tests/extent_test.c`, `tests/cache_test.c`): the
-  sorted-extent invariant with a seeded differential test, and cache
-  capacity, LRU order, verified admission, device-instance isolation and
-  invalidation.
-* **Interoperability** (`tests/interop.sh`): images move between arm64 and
-  amd64 and between Milestone 2 and current builds, with identical
-  snapshot bytes on both architectures.
-  Plus a seeded, model-based **crash campaign**: random workloads, the daemon
-  killed at a random append (or mid-append), and recovery checked against
-  "every completed call, plus all or none of the interrupted one".
-* Unit tests also run under `-DNDEBUG`, AddressSanitizer (with leak
-  detection) and UndefinedBehaviorSanitizer. The FUSE tests also run against
-  instrumented daemons.
+## Testing
 
-Assertions in tests use an always-active `CHECK` macro (`tests/check.h`).
-Fault and crash injection are deterministic and seeded (`STRAND_*`
-environment variables, [device.md](docs/device.md#deterministic-fault-injection)),
-so the same injection drives in-process tests and the real FUSE daemon.
+| Suite | Command | Contents |
+|---|---|---|
+| Device | `make test` | 14 test groups, including a torn tail at 446 cut points and a 3,000-image mutation corpus |
+| File system (in process) | `make test` | 11 sections: 18 crash boundaries with 40 % injected write faults, persistent failure at 24 append stages, ambiguous appends, `--sync` and `fsync` failures, 27 malformed snapshots, reachable corruption; run uncached and with a DATA cache |
+| Format | `make test` | Golden byte vectors, every truncation, field boundaries, reserved flags, maximum sizes, refusal of other format versions |
+| Extents | `make test` | The sorted invariant and a seeded 200,000-operation differential test against a reference model |
+| Cache | `make test` | Capacity, LRU order, verified admission, device isolation, invalidation on poisoning and degraded mode |
+| Build configurations | `make check` | All of the above with `-Werror`, `-DNDEBUG`, AddressSanitizer (with leak detection) and UndefinedBehaviorSanitizer |
+| Real-kernel FUSE | `make check-fuse` | 26 integration tests (plain, ASan, UBSan, with cache, with cache under ASan) and seeded crash campaigns (random workloads, the daemon killed at random appends, 100 rounds per seed) |
+| Interoperability | `make docker-interop` | Images moved between arm64 and amd64 and between Milestone 2 and current builds, with identical snapshot bytes on both architectures |
 
-## Known limitations
+The counts are of different kinds (test groups, cases, images, rounds) and
+are not added up. In Docker, `make docker-check` runs `check` and
+`check-fuse`; `make docker-check PLATFORM=linux/amd64` does the same under
+emulation. Fault injection is controlled by `STRAND_*` environment variables
+([device.md](docs/device.md#deterministic-fault-injection)). Testing finds
+defects; it does not prove their absence. What each test establishes:
+[reliability.md](docs/reliability.md).
 
-* A small write rewrites the whole 64 KiB chunk it touches.
-* Path lookups are linear scans of the namespace. Extent lookups are
-  binary searches of a sorted array, whose insertions still move elements
-  ([docs/performance.md](docs/performance.md)).
-* Storage is never reclaimed.
-* **Rollback on some corruption.** A completely written newest block that
-  fails its checksum makes the mount fail instead of silently exposing an
-  older state. But damage that erases the evidence that the block was
-  complete (its trailer, magic or length, or a truncated image) looks
-  exactly like an interrupted write, and recovery then silently falls back
-  to the previous block. Closing this gap needs a format change; see
-  [reliability.md](docs/reliability.md#recovery-policy-for-damaged-images).
-* Newest-block discovery costs time linear in any trailing garbage: about
-  0.65 ms per MiB of random bytes and up to about 12.5 ms per MiB of crafted
-  bytes (warm-cache diagnostics). History size does not matter. Total mount
-  work also grows with live metadata: O(G + S + E + L · n log n). Mount
-  time is never constant.
-* The unit of atomicity is one FUSE request; the kernel may split a large
-  `write(2)` into several.
-* Benchmarks ([docs/performance.md](docs/performance.md)) are warm-cache
-  measurements on one machine (in-process and through FUSE); no cold-cache
-  or physical-storage results are claimed. Numbers from the original
-  coursework are not reused, because they were measured on a different
-  storage emulator.
-* Every mutation still rewrites the full metadata snapshot, which dominates
-  write cost and write amplification for large namespaces and large files.
+GitHub Actions ([`.github/workflows/`](.github/workflows/)) runs `make check`
+on native amd64 and arm64 runners and the FUSE suite in a job that fails,
+rather than skips, if the runner does not permit FUSE mounts. The full crash
+campaigns are a manually triggered workflow.
 
-## Provenance
+## Benchmarks
 
-StratumFS began as a university operating-systems course project and has
-since been extended independently, including a new storage backend. See
-[PROVENANCE.md](PROVENANCE.md).
+```sh
+make docker-image
+bench/compare.sh m2=05708c3 current=WORKTREE   # in-process workloads, any two revisions
+make docker-charts                              # regenerate docs/assets/ from bench/results/
+```
 
-No license has been granted yet; all rights reserved.
+[performance.md](docs/performance.md) defines every metric, lists each
+workload with its seed, and records the raw results (`bench/results/`), the
+headline figures with their exact configurations, the end-to-end FUSE
+benchmark (`bench/fuse_bench.py`), recovery-cost diagnostics and all
+measured regressions. All results are warm-cache measurements on one
+machine; none describe physical disk performance.
+
+## Limitations
+
+- **Durability:** no physical power-loss testing has been done; `--sync` and
+  `fsync(2)` are only as strong as the host's `fsync`.
+- **Corruption:** damage that destroys the evidence that the newest block was
+  written completely (its trailer, magic or length, or a truncated image)
+  looks like an interrupted write and silently rolls back to the previous
+  block. CRC-32 detects accidents, not tampering.
+- **Cache:** cache hits do not re-verify storage, so damage after a block
+  was cached is not noticed until eviction or remount. Under Linux memory
+  overcommit, a cache larger than available memory can get the daemon
+  killed.
+- **Scalability:** every mutation rewrites the full metadata snapshot (write
+  amplification grows with the namespace); inserting a chunk into the middle
+  of a large file moves array elements; history is never reclaimed and
+  trailing garbage is scanned in full. Mount time is never constant.
+- **Execution:** one writer, single-threaded FUSE. The unit of atomicity is
+  one FUSE request; the kernel may split a large `write(2)`.
+- **Portability:** tested on little-endian arm64 and x86-64 only; times
+  before 1970 cannot be stored.
+- **Features:** no symlinks, hard links, permission checks, `chmod`/`chown`
+  or extended attributes.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [architecture.md](docs/architecture.md) | Modules, ownership, transaction lifecycle, recovery and read-path diagrams, testing interfaces |
+| [design.md](docs/design.md) | Block types, commit protocol, recovery, crash-consistency argument, semantics |
+| [device.md](docs/device.md) | The Strand device: frame format, newest-block discovery, failure model |
+| [format.md](docs/format.md) | Byte-level on-disk format, versioning, compatibility policy |
+| [reliability.md](docs/reliability.md) | Failure semantics, recovery policy for damaged images, complexity, test evidence |
+| [performance.md](docs/performance.md) | Benchmark methodology, results, charts, trade-offs |
+| [PROVENANCE.md](PROVENANCE.md) | Academic origin, what is and is not included, development tools |
+| [CHANGELOG.md](CHANGELOG.md) | Development milestones |
+
+## Status and provenance
+
+The planned development scope is complete: four milestones (core file system
+and storage backend; reliability hardening; architecture, format and
+performance work; presentation and release preparation), summarized in
+[CHANGELOG.md](CHANGELOG.md).
+
+StratumFS began as a CS 537 (Introduction to Operating Systems) project at
+the University of Wisconsin–Madison and has since been extended
+independently, including a new storage backend. No course-provided material
+is included, and publication was permitted by the relevant academic
+authority. See [PROVENANCE.md](PROVENANCE.md).
+
+No software license has been granted: all rights are reserved.
