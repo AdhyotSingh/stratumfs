@@ -22,7 +22,9 @@ cd "$(dirname "$0")/.."
 M2=${1:-05708c3}
 OUT=build/interop
 rm -rf "$OUT" && mkdir -p "$OUT/m2"
-git archive "$M2" | tar -xf - -C "$OUT/m2"
+# From the top level: run in a subdirectory, git archive exports only it.
+git -C "$(git rev-parse --show-toplevel)" archive "$M2" | tar -xf - -C "$OUT/m2"
+[ -f "$OUT/m2/Makefile" ] || { echo "FAIL: could not export $M2"; exit 1; }
 FUSE="--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined"
 
 # run PLATFORM COMMAND...: in a fresh container, with this tree built in
@@ -34,7 +36,8 @@ run() {
     docker run --rm --platform "$plat" $FUSE -v "$PWD":/src:ro -v "$PWD/$OUT":/out "$img" sh -c '
         set -eu
         cp -r /src /tmp/w && cd /tmp/w && rm -rf build && make -s WERROR=1 all build/snapshot_tool >/dev/null
-        cp -r /out/m2 /tmp/m2 && (cd /tmp/m2 && rm -rf build && make -s all >/dev/null)
+        cp -r /out/m2 /tmp/m2
+        cd /tmp/m2 && rm -rf build && make -s all >/dev/null && cd /tmp/w
         B=/tmp/w/build/stratumfs M2B=/tmp/m2/build/stratumfs T=/tmp/w/tests/image_test.py D=/tmp/w/build/snapshot_tool
         echo "[$(uname -m)] $1"; eval "$1"' sh "$*"
 }
