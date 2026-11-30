@@ -4,16 +4,20 @@ Development milestones of StratumFS. Each entry names the commits it spans;
 the documents linked from the [README](README.md) describe the current state
 in full.
 
-## Unreleased: proposed 1.0.0
+## 1.0.0 (2026-11-30)
 
-Milestone 4, presentation and release preparation. No change to file system
-behavior or to the on-disk format.
+First versioned release. It marks the completion of the planned development
+scope (Milestones 1–4, below and here); it does not certify production
+readiness. Milestone 4, presentation and release preparation, changed neither
+file system behavior nor the on-disk format.
 
 - Charts generated from the committed raw results (`bench/plot_results.py`,
   `docs/assets/`), and a metadata-scaling benchmark (`fsbench -w scale`).
 - Rewritten README; diagrams of the module structure, on-disk layout,
   transaction lifecycle, recovery and read path; corrected module call graph.
 - GitHub Actions workflows for builds and tests on amd64 and arm64.
+- Fixed: the superblock device test was nondeterministic (its corruption
+  occasionally changed nothing). Only the test changed.
 
 ## Milestone 3: architecture, format and performance (5a7d3bd..172749f)
 

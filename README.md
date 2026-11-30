@@ -24,7 +24,7 @@ portfolio project, not production storage software
 | **Portable format** | Explicit little-endian encoding with a format version in every block; identical bytes on arm64 and x86-64; Milestone 2 images remain readable and writable ([format.md](docs/format.md)) |
 | **Extent indexing** | Sorted per-file extent arrays with binary-search lookup |
 | **Optional DATA cache** | A bounded LRU cache of verified, immutable data blocks, scoped to one device instance and off by default |
-| **Validation** | Unit, real-kernel FUSE, sanitizer and randomized crash testing on native arm64 and emulated amd64 |
+| **Validation** | Unit, real-kernel FUSE, sanitizer and randomized crash testing on arm64 and amd64: locally on native arm64 and emulated amd64, and in hosted CI on native runners for both (with a shorter crash campaign) |
 
 ## Selected performance results
 
@@ -236,7 +236,8 @@ machine; none describe physical disk performance.
 The planned development scope is complete: four milestones (core file system
 and storage backend; reliability hardening; architecture, format and
 performance work; presentation and release preparation), summarized in
-[CHANGELOG.md](CHANGELOG.md).
+[CHANGELOG.md](CHANGELOG.md). Version 1.0.0 marks that completion; it does
+not certify production readiness.
 
 StratumFS began as a CS 537 (Introduction to Operating Systems) project at
 the University of Wisconsin–Madison and has since been extended
