@@ -432,8 +432,17 @@ static void test_superblock(void)
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         memcpy(sb, orig, 64);
-        sb[cases[i].at] = cases[i].v;
-        if (cases[i].fix) fix_superblock_crc(sb);
+        /* With a recomputed CRC the field takes the exact value v. Without
+         * one, v is a nonzero XOR mask: the salt and CRC bytes are random,
+         * so storing a constant would sometimes change nothing and leave a
+         * valid superblock. */
+        if (cases[i].fix) {
+            sb[cases[i].at] = cases[i].v;
+            fix_superblock_crc(sb);
+        } else {
+            sb[cases[i].at] ^= cases[i].v;
+        }
+        CHECK(memcmp(sb, orig, 64) != 0);
         unsigned char *img = malloc(n);
         CHECK(img);
         memcpy(img, orig, n);
