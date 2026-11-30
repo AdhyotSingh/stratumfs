@@ -6,8 +6,9 @@ publication, corruption-aware recovery and an independent append-only storage
 backend, Strand.
 
 Every change is published by appending one COMMIT block to an immutable log,
-so after a crash at any point the file system recovers exactly the last
-committed state, without walking its history. It is an engineering and
+so after its process is killed at any point, the file system recovers the
+last committed state without walking its history. Power loss has not been
+tested. It is an engineering and
 portfolio project, not production storage software
 ([limitations](#limitations)).
 
@@ -76,8 +77,9 @@ flowchart TD
 ```
 
 Nine modules in `src/` (`main` is not shown), plus the Strand device in
-`device/`. Module responsibilities, ownership rules and the complete call
-graph are in [architecture.md](docs/architecture.md).
+`device/`. This overview shows the main paths only; module responsibilities,
+ownership rules and the complete call graph, including one cleanup-only
+cycle, are in [architecture.md](docs/architecture.md).
 
 ## Storage and transactions
 

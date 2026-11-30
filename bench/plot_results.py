@@ -62,8 +62,14 @@ def stat(values):
 
 def save(fig, name, source, data):
     trace[name] = {'source': source, 'values': data}
-    fig.savefig(os.path.join(OUT, name), format='svg', metadata={'Date': None, 'Creator': None},
+    path = os.path.join(OUT, name)
+    fig.savefig(path, format='svg', metadata={'Date': None, 'Creator': None},
                 bbox_inches='tight')
+    # matplotlib ends path-data lines with a space; keep the files diff-clean.
+    with open(path) as f:
+        lines = [line.rstrip() for line in f]
+    with open(path, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
     if PNG_DIR:
         fig.savefig(os.path.join(PNG_DIR, name[:-4] + '.png'), dpi=110, bbox_inches='tight')
     plt.close(fig)

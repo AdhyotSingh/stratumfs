@@ -10,15 +10,15 @@ commit protocol in [design.md](design.md).
 |---|---|---|
 | `device/strand.[ch]` | Append-only block device in a regular file: framing, checksums, newest-block discovery, append reconciliation, poisoning, fault injection. Knows nothing about the file system | — |
 | `src/fs.h` | Shared types (`Header`, `Extent`, `Node`, `State`, `Txn`) and constants | strand.h |
-| `src/format.[ch]` | The persistent encoding: little-endian fields, block headers and the format version, snapshot streams with field-level validation ([format.md](format.md)) | fs.h |
+| `src/format.[ch]` | The persistent encoding: little-endian fields, block headers and the format version, snapshot streams with field-level validation ([format.md](format.md)) | namespace (cleanup only: `state_dispose`) |
 | `src/cache.[ch]` | Bounded LRU cache of verified DATA payloads, keyed by block offset; `--cache-mib` parsing ([performance.md](performance.md#data-cache)) | fs.h |
 | `src/store.[ch]` | Typed block access to one open device (`Store`): append with the bounded retry budget, block reads with header checks, DATA reads (through the optional cache), sync. Reports poisoning and drops its cache then; never degrades anything | format, cache, strand |
 | `src/extent.[ch]` | One file's chunk-index → DATA-block map: lookup, insert/replace, truncate. In memory only | fs.h |
 | `src/namespace.[ch]` | Nodes and paths (lookup, parent checks, link counts, directory listing), file data (chunk reads, read-modify-write), and every namespace mutation applied to a transaction's candidate state | store, extent |
-| `src/snapshot.[ch]` | META page chains, recovery of the committed state from the device (`snapshot_read_stream`), decoding through `format` plus semantic validation | format, store, namespace |
+| `src/snapshot.[ch]` | META page chains, recovery of the committed state from the device (`snapshot_read_stream`), decoding through `format` plus semantic validation | format, store, namespace, extent |
 | `src/transaction.[ch]` | The file system instance: the live state, the authoritative root, transaction begin/finish, **publication**, `--sync` barriers, degraded mode, application `fsync`, mount/format/unmount | store, namespace, snapshot |
 | `src/fuse_ops.[ch]` | Kernel-facing callbacks: argument checks, one transaction per mutating request, errno results | namespace, transaction |
-| `src/main.c` | Command line, startup diagnostics, FUSE startup and shutdown | fuse_ops, transaction |
+| `src/main.c` | Command line, startup diagnostics, FUSE startup and shutdown | fuse_ops, transaction, store, cache, format (constant), strand |
 | `src/testing.h` | The only test-specific hook (`fs_test_publish_live`) | transaction |
 
 ```mermaid
@@ -28,6 +28,9 @@ flowchart TD
     subgraph daemon["stratumfs daemon (src/)"]
         main["main<br/>command line, startup"] -->|"registers callbacks"| fuse_ops["fuse_ops<br/>kernel-facing callbacks"]
         main -->|"open, recover, close"| transaction
+        main -->|"discarded-tail warning"| store
+        main -->|"parse --cache-mib"| cache
+        main -.->|"version constant"| format
         fuse_ops -->|"txn_begin / txn_finish, fs_sync"| transaction["transaction<br/>owns live state, committed root,<br/>degraded mode; sole publisher"]
         fuse_ops -->|"lookups, reads, mutations of the candidate"| namespace["namespace<br/>nodes, paths, file data"]
         transaction -->|"encode, write META pages, load"| snapshot["snapshot<br/>META chains, recovery, validation"]
@@ -44,18 +47,23 @@ flowchart TD
         format -.->|"state_dispose on a failed decode"| namespace
     end
     store -->|"append, read, sync"| strand["device/strand<br/>append-only frames"]
+    main -->|"fault settings from the environment"| strand
     strand --> img[("image file")]
 ```
 
-Solid arrows are calls; the dotted `store → cache` edge exists only when a
-cache is configured. The graph has one cycle, drawn dotted: when
+Solid arrows inside the daemon are direct function calls, as resolved from
+the symbols of the compiled modules. Dotted arrows are the optional cache, a
+compile-time constant (`main` prints `FMT_VERSION`), and one cleanup call.
+`fuse_ops` does not call `store`: it passes the `Store` it obtains from
+`transaction` to `ns_read`.
+
+**The module graph is not acyclic.** Ordinary execution is layered, but when
 `fmt_decode_snapshot` (format) rejects a stream part-way, it frees the
-partially built state with `state_dispose` (namespace), and namespace reaches
-format through store. It is a cleanup call, not a layering dependency in
-either direction of data flow; no other module calls upward. (Milestone 3
-documents described the graph as acyclic and omitted this edge and the
-`snapshot → extent`, `fuse_ops → store` and `main → store/cache/format`
-calls; Milestone 4 corrected the diagram to match the source.)
+partially built state with `state_dispose` (namespace). Since namespace calls
+store and store calls format, this closes the loop `format → namespace →
+store → format`. `state_dispose` only frees memory, and it is the only
+function format calls in namespace, so the loop is never followed at run
+time.
 
 The only module that changes the live state, the authoritative root or
 degraded mode is `transaction`; lower modules receive what they need as

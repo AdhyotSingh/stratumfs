@@ -399,9 +399,18 @@ zero; they are reported as bytes appended per operation
 | 1,000 | 457.6 µs | 450.8 µs | 99,386 | 479.5 µs | 108,344 |
 | 10,000 | 4,184.7 µs | 4,094.2 µs | 910,351 | 4,031.5 µs | 919,384 |
 
-Both grow linearly with the namespace: each operation re-serializes the
-whole snapshot. (The 1,000-file row differs from the `create` row above,
-which starts from an empty directory and averages over 0–1,000 files.)
+Both grow roughly in proportion to the namespace: each operation
+re-serializes the whole snapshot. The bytes are identical in M2 and M3. The
+2–3 % differences in create latency are not evidence of an improvement: no
+change targeted this path, and differences of this size occur between
+revisions and sessions.
+
+These figures and the 44,908 bytes per `create` in the table above measure
+different things. `create` starts from an **empty** directory and averages
+over 1,000 creates, so the namespace holds about 500 files on average, with
+paths such as `/d/f00000`. `scale_create` **starts** with N files named
+`/f-0000000` and averages over the next 200 creates, so its 1,000-file row
+covers 1,000–1,200 files. Neither replaces the other.
 
 **Through FUSE, with injected faults** (`bench/measure.py`, single runs,
 `bench/results/measure_m3_aarch64.json`): a sequential 1 MiB write amplifies
@@ -418,8 +427,9 @@ physical storage activity are not measured.
 
 Write amplification is identical in every revision: Milestone 3 changed no
 on-disk structure. A 4 KiB overwrite rewrites a 64 KiB chunk plus the full
-snapshot (×18); creating one file in a 1,000-file directory appends 45 KB of
-snapshot; a whole-chunk write to a 100,000-extent file appends 1.6 MB of
+snapshot (×18); 1,000 creates starting from an empty directory append 45 KB
+each on average, and creates that start from 1,000 live files append 99 KB
+each; a whole-chunk write to a 100,000-extent file appends 1.6 MB of
 snapshot (×25.5). **Full-snapshot serialization remains the principal
 write-amplification and write-latency bottleneck**, and it is what makes
 writes to very large files cost milliseconds.
@@ -553,8 +563,9 @@ the same Milestone 2 configuration measured 10.67 ms in the M3.0 session and
 * **Recovery behavior and complexity are unchanged**, apart from the O(E)
   validation of sorted extents.
 * **Remaining bottleneck:** the full-snapshot rewrite per transaction
-  (write amplification ×18–25 on small or large-file writes, 45 KB per
-  create at 1,000 files). Addressing it needs a metadata redesign, which is
+  (in process, write amplification of ×18–21 for 4 KiB overwrites and ×25.5
+  for whole-chunk writes to a 100,000-extent file; 99 KB appended per create
+  starting from 1,000 live files, 910 KB from 10,000). Addressing it needs a metadata redesign, which is
   outside Milestone 3.
 
 ### Headline figures and how to reproduce them
