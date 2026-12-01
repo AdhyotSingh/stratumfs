@@ -1,16 +1,62 @@
 # StratumFS
 
-StratumFS is a log-structured userspace file system for Linux, written in C11
-on libfuse3. It features copy-on-write metadata snapshots, atomic transaction
-publication, corruption-aware recovery and an independent append-only storage
-backend, Strand.
+**A log-structured FUSE file system in C11 that checks uncertain writes
+instead of guessing, publishes each mutating request atomically, and finds
+its last committed state after a process crash without replaying history.**
 
-Every change is published by appending one COMMIT block to an immutable log,
-so after its process is killed at any point, the file system recovers the
-last committed state without walking its history. Power loss has not been
-tested. It is an engineering and
-portfolio project, not production storage software
-([limitations](#limitations)).
+Storage code has to answer hard questions. Did a write that returned an error
+still reach the file? What survives if the process dies mid-transaction? How
+much must a mount read to recover? What do fragmented files and repeated
+reads cost? StratumFS gives each one an explicit mechanism and documents its
+tests, measurements and limits. It runs on Linux (libfuse3) and stores
+everything in Strand, its own append-only storage backend.
+
+| Result | Change | Scope |
+|---|---|---|
+| **FUSE random-read latency** | **≈ 75 % lower** with caching | Median 4 KiB read; the 16 MiB file fits in the optional 64 MiB cache (off by default). Compared with the same build uncached, which reads like Milestone 2 |
+| **Mount latency at 100,000 extents** | **≈ 50 % lower** than Milestone 2 | In-process mount of one file whose extents are already stored in order |
+| **Extent lookup** | **O(E) → O(log E)** since Milestone 2 | Comparisons to find one of a file's E extents; inserting into the middle still moves up to E entries |
+
+The latency figures are medians on one arm64 machine with a warm host page
+cache, not physical disk performance
+([methodology and ranges](docs/performance.md#headline-figures-and-how-to-reproduce-them)).
+
+## What makes StratumFS different?
+
+"Different" here means different from earlier StratumFS milestones. No
+comparison with other file systems has been measured.
+
+**Core design (since Milestone 1)**
+
+| Problem | Solution | Practical benefit |
+|---|---|---|
+| Interrupted transactions | New blocks are staged without overwriting old ones; one COMMIT append publishes them | After a process crash, each mutating request is either fully applied or absent |
+| Recovery that grows with history | Each block records the committed root it was built on | Finding the root from the newest block takes two block reads, however long the history. Total mount time still grows with live metadata and trailing garbage |
+
+**Improvements over earlier milestones**
+
+| Problem | Solution | Practical benefit |
+|---|---|---|
+| Uncertain write outcomes (Milestone 2) | After a host write error, read the region back and compare it byte for byte. Milestone 1 treated every error as a failed write | A write that did land is not duplicated. If the outcome is still unknown, changes are refused until remount |
+| Lookups in fragmented files (Milestone 3) | Sorted extent arrays with binary search replace a linear scan | Far fewer comparisons in files with many extents. Fragmentation itself is not reduced, and most reads are still dominated by the block read |
+| Redundant sorting at mount (Milestone 3) | Check extent order in O(E), and sort only if needed | Faster mounts for files with many extents already in order; binary search plays no part |
+| Redundant storage reads (Milestone 3) | Optional, bounded LRU cache of verified, immutable DATA blocks | Faster repeated reads when the working set fits. Hits skip re-verification, and a cache that is too small adds overhead |
+
+**Where it is useful.** StratumFS is a compact codebase for studying:
+
+- **Crash consistency:** a documented commit protocol and failure matrix, with
+  [deterministic fault injection and crash tests](docs/reliability.md).
+- **Append-only storage:** a small [storage backend](docs/device.md) and a
+  [byte-level format](docs/format.md) that can be read separately from the
+  file system logic.
+- **File system performance:** [reproducible comparisons between
+  revisions](docs/performance.md), with raw data and measured regressions.
+
+**Main trade-offs.** Every change rewrites the full metadata snapshot, old
+blocks are never reclaimed, and FUSE requests run on a single thread. Power
+loss has not been tested. StratumFS is an engineering and portfolio project,
+not production storage software or a replacement for an established file
+system ([limitations](#limitations)).
 
 ## Highlights
 
