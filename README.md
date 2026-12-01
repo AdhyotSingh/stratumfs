@@ -13,34 +13,36 @@ everything in Strand, its own append-only storage backend.
 
 | Result | Change | Scope |
 |---|---|---|
-| **FUSE random-read latency** | **≈ 75 % lower** with caching | Median 4 KiB read; the 16 MiB file fits in the optional 64 MiB cache (off by default). Compared with the same build uncached, which reads like Milestone 2 |
-| **Mount latency at 100,000 extents** | **≈ 50 % lower** than Milestone 2 | In-process mount of one file whose extents are already stored in order |
-| **Extent lookup** | **O(E) → O(log E)** since Milestone 2 | Comparisons to find one of a file's E extents; inserting into the middle still moves up to E entries |
+| **FUSE random-read latency** | **≈ 75 % lower** with caching | Median 4 KiB read; the 16 MiB file fits in the optional 64 MiB cache (off by default). Compared with the same build uncached, which reads like the pre-optimization baseline |
+| **Mount latency at 100,000 extents** | **≈ 50 % lower** than the baseline | In-process mount of one file whose extents are already stored in order |
+| **Extent lookup** | **O(E) → O(log E)**: linear scan to binary search | Comparisons to find one of a file's E extents; inserting into the middle still moves up to E entries |
 
-The latency figures are medians on one arm64 machine with a warm host page
+The baseline is commit `05708c3`. It predates the lookup, mount and caching
+improvements below, but already checks uncertain write outcomes. The latency
+figures are medians on one arm64 machine with a warm host page
 cache, not physical disk performance
 ([methodology and ranges](docs/performance.md#headline-figures-and-how-to-reproduce-them)).
 
 ## What makes StratumFS different?
 
-"Different" here means different from earlier StratumFS milestones. No
-comparison with other file systems has been measured.
+Improvements are relative to earlier StratumFS revisions. No comparison
+with other file systems has been measured.
 
-**Core design (since Milestone 1)**
+**Core design**
 
 | Problem | Solution | Practical benefit |
 |---|---|---|
 | Interrupted transactions | New blocks are staged without overwriting old ones; one COMMIT append publishes them | After a process crash, each mutating request is either fully applied or absent |
 | Recovery that grows with history | Each block records the committed root it was built on | Finding the root from the newest block takes two block reads, however long the history. Total mount time still grows with live metadata and trailing garbage |
 
-**Improvements over earlier milestones**
+**Improvements over earlier implementations**
 
 | Problem | Solution | Practical benefit |
 |---|---|---|
-| Uncertain write outcomes (Milestone 2) | After a host write error, read the region back and compare it byte for byte. Milestone 1 treated every error as a failed write | A write that did land is not duplicated. If the outcome is still unknown, changes are refused until remount |
-| Lookups in fragmented files (Milestone 3) | Sorted extent arrays with binary search replace a linear scan | Far fewer comparisons in files with many extents. Fragmentation itself is not reduced, and most reads are still dominated by the block read |
-| Redundant sorting at mount (Milestone 3) | Check extent order in O(E), and sort only if needed | Faster mounts for files with many extents already in order; binary search plays no part |
-| Redundant storage reads (Milestone 3) | Optional, bounded LRU cache of verified, immutable DATA blocks | Faster repeated reads when the working set fits. Hits skip re-verification, and a cache that is too small adds overhead |
+| Uncertain write outcomes | After a host write error, read the region back and compare it byte for byte. The initial implementation treated every error as a failed write | A write that did land is not duplicated. If the outcome is still unknown, changes are refused until remount |
+| Lookups in fragmented files | Sorted extent arrays with binary search replace a linear scan | Far fewer comparisons in files with many extents. Fragmentation itself is not reduced, and most reads are still dominated by the block read |
+| Redundant sorting at mount | Check extent order in O(E), and sort only if needed | Faster mounts for files with many extents already in order; binary search plays no part |
+| Redundant storage reads | Optional, bounded LRU cache of verified, immutable DATA blocks | Faster repeated reads when the working set fits. Hits skip re-verification, and a cache that is too small adds overhead |
 
 **Where it is useful.** StratumFS is a compact codebase for studying:
 
@@ -54,8 +56,8 @@ comparison with other file systems has been measured.
 
 **Main trade-offs.** Every change rewrites the full metadata snapshot, old
 blocks are never reclaimed, and FUSE requests run on a single thread. Power
-loss has not been tested. StratumFS is an engineering and portfolio project,
-not production storage software or a replacement for an established file
+loss has not been tested. StratumFS is a systems engineering project, not
+production storage software or a replacement for an established file
 system ([limitations](#limitations)).
 
 ## Highlights
@@ -67,7 +69,7 @@ system ([limitations](#limitations)).
 | **Explicit failure semantics** | Bounded write retries, device poisoning when an outcome is unknown, a read-only degraded mode, and publication kept distinct from durability (`--sync`, `fsync(2)`) ([reliability.md](docs/reliability.md)) |
 | **Defensive recovery** | Complete-but-corrupt tail frames refuse the mount instead of silently rolling back; every snapshot field and the whole namespace are validated before use |
 | **Deterministic fault injection** | Seeded write faults, crash points (after or in the middle of an append) and ambiguous-write modes, usable both in process and against the real daemon |
-| **Portable format** | Explicit little-endian encoding with a format version in every block; identical bytes on arm64 and x86-64; Milestone 2 images remain readable and writable ([format.md](docs/format.md)) |
+| **Portable format** | Explicit little-endian encoding with a format version in every block; identical bytes on arm64 and x86-64; images from the pre-optimization baseline (`05708c3`) remain readable and writable ([format.md](docs/format.md)) |
 | **Extent indexing** | Sorted per-file extent arrays with binary-search lookup |
 | **Optional DATA cache** | A bounded LRU cache of verified, immutable data blocks, scoped to one device instance and off by default |
 | **Validation** | Unit, real-kernel FUSE, sanitizer and randomized crash testing on arm64 and amd64: locally on native arm64 and emulated amd64, and in hosted CI on native runners for both (with a shorter crash campaign) |
@@ -83,10 +85,10 @@ regressions and raw data: [performance.md](docs/performance.md).
 - **Reads through FUSE.** With a 64 MiB DATA cache, random 4 KiB reads of a
   16 MiB file fall from 315 µs to 79 µs (−75 %) at the median, also when the
   kernel page cache is kept out of the way. This is the cache's favourable
-  case: the file fits in it. Without the cache, Milestone 3 reads like
-  Milestone 2.
+  case: the file fits in it. Without the cache, the optimized build
+  reads like the baseline.
 - **Large fragmented files.** Binary search cuts extent comparisons by
-  98.5–99.98 % for files of 1,000–100,000 extents (Milestone 2 counts are
+  98.5–99.98 % for files of 1,000–100,000 extents (baseline counts are
   computed for its linear loop) and speeds up reads that straddle chunk
   boundaries at 100,000 extents by 24 %. Mounting such a file takes half as
   long, because validation now checks the order in linear time instead of
@@ -211,7 +213,7 @@ Mounting FUSE inside a container requires `CAP_SYS_ADMIN`.
 | Cache | `make test` | Capacity, LRU order, verified admission, device isolation, invalidation on poisoning and degraded mode |
 | Build configurations | `make check` | All of the above with `-Werror`, `-DNDEBUG`, AddressSanitizer (with leak detection) and UndefinedBehaviorSanitizer |
 | Real-kernel FUSE | `make check-fuse` | 26 integration tests (plain, ASan, UBSan, with cache, with cache under ASan) and seeded crash campaigns (random workloads, the daemon killed at random appends, 100 rounds per seed) |
-| Interoperability | `make docker-interop` | Images moved between arm64 and amd64 and between Milestone 2 and current builds, with identical snapshot bytes on both architectures |
+| Interoperability | `make docker-interop` | Images moved between arm64 and amd64 and between baseline (`05708c3`) and current builds, with identical snapshot bytes on both architectures |
 
 The counts are of different kinds (test groups, cases, images, rounds) and
 are not added up. In Docker, `make docker-check` runs `check` and
@@ -275,15 +277,13 @@ machine; none describe physical disk performance.
 | [reliability.md](docs/reliability.md) | Failure semantics, recovery policy for damaged images, complexity, test evidence |
 | [performance.md](docs/performance.md) | Benchmark methodology, results, charts, trade-offs |
 | [PROVENANCE.md](PROVENANCE.md) | Academic origin, what is and is not included, development tools |
-| [CHANGELOG.md](CHANGELOG.md) | Development milestones |
+| [CHANGELOG.md](CHANGELOG.md) | Release contents and development history |
 
 ## Status and provenance
 
-The planned development scope is complete: four milestones (core file system
-and storage backend; reliability hardening; architecture, format and
-performance work; presentation and release preparation), summarized in
-[CHANGELOG.md](CHANGELOG.md). Version 1.0.0 marks that completion; it does
-not certify production readiness.
+Version 1.0.0 is released. It does not certify production readiness. What it
+contains, and the commits behind each part, is in
+[CHANGELOG.md](CHANGELOG.md).
 
 StratumFS began as a CS 537 (Introduction to Operating Systems) project at
 the University of Wisconsin–Madison and has since been extended

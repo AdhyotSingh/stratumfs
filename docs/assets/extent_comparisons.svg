@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="504.915078pt" height="331.488pt" viewBox="0 0 504.915078 331.488" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="503.04375pt" height="331.488pt" viewBox="0 0 503.04375 331.488" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
@@ -16,8 +16,8 @@
  <g id="figure_1">
   <g id="patch_1">
    <path d="M 0 331.488
-L 504.915078 331.488
-L 504.915078 0
+L 503.04375 331.488
+L 503.04375 0
 L 0 0
 z
 " style="fill: #ffffff"/>
@@ -870,7 +870,7 @@ L 80.238125 34.656719
      </g>
     </g>
     <g id="text_16">
-     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="88.238125" y="38.156719" transform="rotate(-0 88.238125 38.156719)">Milestone 2 linear scan (modeled count)</text>
+     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="88.238125" y="38.156719" transform="rotate(-0 88.238125 38.156719)">Linear scan, baseline (modeled count)</text>
     </g>
     <g id="line2d_98">
      <path d="M 60.238125 49.334844
@@ -882,13 +882,13 @@ L 80.238125 49.334844
      </g>
     </g>
     <g id="text_17">
-     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="88.238125" y="52.834844" transform="rotate(-0 88.238125 52.834844)">Milestone 3 binary search (counted)</text>
+     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="88.238125" y="52.834844" transform="rotate(-0 88.238125 52.834844)">Binary search, optimized (counted)</text>
     </g>
    </g>
   </g>
   <g id="text_18">
    <text style="fill: #666666; font: 8.5px 'DejaVu Sans'" transform="translate(7.2 303.011172)">frag_random_read: 2,000 random 4 KiB reads over a sparse file whose even chunks are allocated (half the lookups</text>
-   <text style="fill: #666666; font: 8.5px 'DejaVu Sans'" transform="translate(7.2 312.765719)">hit holes). Milestone 3 counts come from its instrumented lookup; Milestone 2 counts are computed from its extent</text>
+   <text style="fill: #666666; font: 8.5px 'DejaVu Sans'" transform="translate(7.2 312.765719)">hit holes). Optimized counts come from its instrumented lookup; baseline counts are computed from its extent</text>
    <text style="fill: #666666; font: 8.5px 'DejaVu Sans'" transform="translate(7.2 322.283859)">arrays for its linear loop, outside the timed region. Source: bench/results/m3_comparison_aarch64.json.</text>
   </g>
  </g>

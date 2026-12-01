@@ -1,4 +1,4 @@
-/* fsbench adapter for the modular Milestone 3 implementation (src/). */
+/* fsbench adapter for the modular implementation (src/). */
 #include "fs.h"
 #include "adapter.h"
 #include "extent.h"

@@ -30,7 +30,8 @@ StratumFS never calls it.
 ## On-disk format
 
 All integers are little-endian and encoded byte by byte, so images are
-portable across architectures. (Milestone 2 did not change the format.)
+portable across architectures. (The reliability work in
+`42c1dd9..05708c3` did not change the format.)
 
 ```
 superblock (64 bytes at offset 0)

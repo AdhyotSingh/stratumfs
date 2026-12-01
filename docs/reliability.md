@@ -266,10 +266,10 @@ snapshot always reloads:
 * inode exhaustion returns `ENOSPC`;
 * times before 1970 (negative seconds) are refused by `utimens` with
   `EINVAL`, and the encoder refuses any unrepresentable value. This is a
-  limitation of the format-1 representation, not of Unix timestamps. Milestone 2
+  limitation of the format-1 representation, not of Unix timestamps. Commit `05708c3`
   accepted such a time and published a snapshot that its own decoder
   rejected, so the image could no longer be mounted (`t_pre_epoch_utime`
-  reproduces this against a Milestone 2 build).
+  reproduces this against a `05708c3` build).
 
 Tested in `limits_test`, in 27 malformed-snapshot cases, and in
 `tests/format_test.c` (golden vectors, every truncation, field boundaries,
@@ -312,8 +312,8 @@ fixed by the format; O(·) treats them as constants only where stated.
 | Path validation and sorting | 0 | 0 | O(Σ path lengths) + O(n log n) comparisons of up to L bytes = O(L · n log n) | O(n) pointers |
 | Parent lookup | 0 | 0 | n × (copy O(L) + binary search O(L log n)) = O(L · n log n) | O(L) transient |
 | Inode uniqueness | 0 | 0 | O(n log n) | O(n) |
-| Extent order and checks | 0 | 0 | O(E) for sorted arrays (all snapshots written since Milestone 3); Σ eᵢ log eᵢ ≤ E log E for unsorted Milestone 2 snapshots | in place |
-| **Mount total** | | | **O(G + B + S + E + L · n log n)** (E log E for Milestone 2 snapshots), independent of H | O(W + B + S + n) |
+| Extent order and checks | 0 | 0 | O(E) for sorted arrays (all snapshots written since `d52e64e`); Σ eᵢ log eᵢ ≤ E log E for unsorted snapshots from earlier revisions | in place |
+| **Mount total** | | | **O(G + B + S + E + L · n log n)** (E log E for unsorted snapshots from earlier revisions), independent of H | O(W + B + S + n) |
 
 Mount time is never constant. Discovery is history-independent and, for a
 clean tail, bounded by the format constants. Every other phase grows with the
@@ -432,8 +432,8 @@ the targets.
 | `make integration-asan` / `integration-ubsan` | The same against an instrumented daemon; a sanitizer report or exit status 86/87 fails the test |
 | `make crash-campaign SEEDS="..." ROUNDS=100` | Seeded, model-based randomized crash campaign through FUSE |
 | `make diag-recovery` | Recovery-cost diagnostics |
-| `tests/interop.sh` | Cross-architecture (arm64 ⇄ amd64) and Milestone 2 image interoperability, snapshot digests, the Milestone 2 encoder against the golden vector (Docker) |
-| `tests/image_test.py --old A --new B roundtrip` | Image interoperability between two binaries (e.g. a Milestone 2 build and this tree): A creates, B checks and extends, A checks |
+| `tests/interop.sh` | Cross-architecture (arm64 ⇄ amd64) and baseline (`05708c3`) image interoperability, snapshot digests, the baseline encoder against the golden vector (Docker) |
+| `tests/image_test.py --old A --new B roundtrip` | Image interoperability between two binaries (e.g. a `05708c3` build and this tree): A creates, B checks and extends, A checks |
 | `make check` / `make check-fuse` | All unit-level / all FUSE-level targets above |
 | `make docker-check [PLATFORM=linux/amd64]` | `check` and `check-fuse` in a fresh container copy |
 

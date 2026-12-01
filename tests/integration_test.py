@@ -836,7 +836,7 @@ def t_unsupported_format(ctx):
 
 def t_pre_epoch_utime(ctx):
     """Times before 1970 cannot be stored: utime fails with EINVAL, nothing
-    changes, and the image still mounts (Milestone 2 published such a time
+    changes, and the image still mounts (commit 05708c3 published such a time
     and could then no longer mount the image)."""
     d = ctx.mount()
     write_file(ctx.path('f'), b'x')

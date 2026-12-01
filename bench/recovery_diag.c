@@ -1,4 +1,4 @@
-/* Recovery-cost diagnostics (Milestone 2): not a benchmark.
+/* Recovery-cost diagnostics: not a benchmark.
  *
  * Measures the three phases of mounting separately, on warm page cache:
  *   1. newest-block discovery (strand_open),

@@ -1,4 +1,4 @@
-/* fsbench adapter for the single-file Milestone 2 implementation
+/* fsbench adapter for the single-file baseline implementation
  * (src/stratumfs.c of commit 05708c3). Build with -I<that tree>/src. */
 #define STRATUMFS_TEST
 #include "stratumfs.c"

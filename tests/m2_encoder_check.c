@@ -1,9 +1,9 @@
-/* m2_encoder_check.c - does the Milestone 2 encoder (save() in the
+/* m2_encoder_check.c - does the baseline encoder (save() in the
  * single-file src/stratumfs.c of commit 05708c3, which copied native
  * integers) write exactly the golden format-1 stream of tests/format_test.c?
  * Build against that tree: tests/interop.sh does. Equal bytes on arm64 and
  * x86-64 show that the explicit little-endian encoding is byte-compatible
- * with Milestone 2 images. */
+ * with baseline images. */
 #define STRATUMFS_TEST
 #include "stratumfs.c"
 static const char golden[] =
@@ -33,7 +33,7 @@ int main(void)
     unsigned char buf[STRAND_MAX_BLOCK_SIZE]; Header h;
     read_block(committed, buf, &h); read_block(h.next, buf, &h);
     char hex[1024] = ""; for (uint64_t i = 0; i < h.used; i++) sprintf(hex + 2 * i, "%02x", buf[sizeof h + i]);
-    printf("M2 META payload %llu bytes, %s golden vector\n", (unsigned long long)h.used,
+    printf("baseline META payload %llu bytes, %s golden vector\n", (unsigned long long)h.used,
            strcmp(hex, golden) ? "DIFFERS FROM" : "byte-identical to");
     strand_close(device); unlink(img);
     return strcmp(hex, golden) != 0;

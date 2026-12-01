@@ -24,7 +24,7 @@ Written by the author for the assignment and carried into this repository:
 
 | Coursework file | StratumFS file | Changes |
 |---|---|---|
-| File system implementation | `src/*.c` | Ported to the new device API; renamed; `--sync` power-loss mode; argument and error handling in `main`. Since Milestone 3 split into modules ([docs/architecture.md](docs/architecture.md)) and extended |
+| File system implementation | `src/*.c` | Ported to the new device API; renamed; `--sync` power-loss mode; argument and error handling in `main`. Later split into modules ([docs/architecture.md](docs/architecture.md)) and extended |
 | In-process crash-boundary test | `tests/fs_test.c` | Uses device-level crash injection instead of wrapping the write call with a macro; adds torn-append crashes; checks that the old or new state is recovered as expected at every boundary |
 | Measurement script | `bench/measure.py` | Renamed paths and environment variables; records the platform |
 
@@ -57,7 +57,7 @@ None of the course-provided material is in this repository:
   `bench/recovery_diag.c` are new. `tests/fs_test.c` grew from the coursework
   test into the failure-matrix and malformed-image suite described in
   [docs/reliability.md](docs/reliability.md).
-* **Milestone 3 engineering.** The module split of the file system, the
+* **Architecture, format and performance.** The module split of the file system, the
   explicit on-disk format (`src/format.c`), sorted extent indexing, the DATA
   cache (`src/cache.c`), their tests (`tests/format_test.c`,
   `tests/extent_test.c`, `tests/cache_test.c`, `tests/image_test.py`,

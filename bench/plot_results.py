@@ -88,7 +88,7 @@ def fmt_us(v):
 # ---------------------------------------------------------------- 1. FUSE
 def fuse_random_read():
     d = load('fuse_m3_aarch64.json')
-    configs = [('m2', 'Milestone 2'), ('m3', 'Milestone 3,\nno cache'), ('m3-cache64', 'Milestone 3,\n64 MiB cache')]
+    configs = [('m2', 'Baseline'), ('m3', 'Optimized,\nno cache'), ('m3-cache64', 'Optimized,\n64 MiB cache')]
     modes = [('dropped-cache', 'pages dropped before each read', BLUE, 'o'),
              ('kernel-cache', 'kernel page cache in front', ORANGE, 's')]
     fig, ax = plt.subplots(figsize=(7, 4.4))
@@ -158,8 +158,8 @@ def cache_working_set():
 def extent_comparisons():
     d = load('m3_comparison_aarch64.json')
     es = [10, 100, 1000, 10000, 100000]
-    series = [('m2', 'Milestone 2 linear scan (modeled count)', ORANGE, 's', '--'),
-              ('m34', 'Milestone 3 binary search (counted)', BLUE, 'o', '-')]
+    series = [('m2', 'Linear scan, baseline (modeled count)', ORANGE, 's', '--'),
+              ('m34', 'Binary search, optimized (counted)', BLUE, 'o', '-')]
     fig, ax = plt.subplots(figsize=(7, 4.6))
     data = {}
     for rev, label, color, marker, style in series:
@@ -178,7 +178,7 @@ def extent_comparisons():
     ax.set_title('Extent lookup cost: linear scan against binary search', loc='left')
     ax.legend(loc='upper left')
     note(fig, 'frag_random_read: 2,000 random 4 KiB reads over a sparse file whose even chunks are allocated '
-              '(half the lookups hit holes). Milestone 3 counts come from its instrumented lookup; Milestone 2 '
+              '(half the lookups hit holes). Optimized counts come from its instrumented lookup; baseline '
               'counts are computed from its extent arrays for its linear loop, outside the timed region. '
               'Source: bench/results/m3_comparison_aarch64.json.')
     save(fig, 'extent_comparisons.svg', 'bench/results/m3_comparison_aarch64.json (frag_random_read)', data)
@@ -242,8 +242,8 @@ def metadata_scaling():
     d = load('scale_aarch64.json')
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(8.5, 4.4))
     data = {}
-    for rev, label, color, marker, style in (('m2', 'Milestone 2', ORANGE, 's', '--'),
-                                             ('m3', 'Milestone 3', BLUE, 'o', '-')):
+    for rev, label, color, marker, style in (('m2', 'Baseline', ORANGE, 's', '--'),
+                                             ('m3', 'Optimized', BLUE, 'o', '-')):
         sizes = sorted({r['params']['live_files'] for r in d['revisions'][rev]['runs']})
         lat, byt = [], []
         for n in sizes:

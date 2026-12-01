@@ -35,9 +35,9 @@ The payload limit is 65,536 − 40 = 65,496 bytes.
   snapshot it publishes.
 
 All persisted integers are encoded field by field in little-endian order
-(`src/format.c`); no C structure is stored. Milestone 2 images, which copied
-native structures, are byte-identical to this encoding on both supported
-targets and remain readable and writable ([format.md](format.md#compatibility-policy)).
+(`src/format.c`); no C structure is stored. Images from the
+earlier single-file implementation (`05708c3`), which copied native
+structures, are byte-identical to this encoding on both supported targets and remain readable and writable ([format.md](format.md#compatibility-policy)).
 A block of another format version makes the mount fail without modifying
 the image.
 
@@ -140,7 +140,7 @@ checked:
   would resurface old bytes after a truncate-extend).
 
 This costs O(L · n log n + E) for n nodes, E extents (sorted on disk since
-Milestone 3; O(E log E) for unsorted Milestone 2 snapshots) and paths of up to
+`d52e64e`; O(E log E) for unsorted snapshots from earlier revisions) and paths of up to
 L bytes ([reliability.md](reliability.md#recovery-complexity)). Extent references are checked
 when they are read: a reference to a missing block or a non-DATA block
 fails that read with `EIO`, and contents are never fabricated.

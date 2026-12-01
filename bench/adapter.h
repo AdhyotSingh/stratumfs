@@ -2,13 +2,13 @@
  * adapter.h - the narrow interface bench/fsbench.c drives.
  *
  * fsbench runs identical workloads against different StratumFS revisions
- * (the published Milestone 2 tree and each Milestone 3 stage). Each revision
+ * (the pre-optimization baseline and each later revision). Each revision
  * links one adapter that implements these functions on top of its own
  * internals; the workloads themselves only call the revision's FUSE
  * operation table, in process, with no kernel involved.
  *
- *   bench/adapter_m2.c  the single-file Milestone 2 implementation
- *   bench/adapter_m3.c  the modular Milestone 3 implementation
+ *   bench/adapter_m2.c  the single-file baseline implementation (05708c3)
+ *   bench/adapter_m3.c  the modular implementation
  */
 #ifndef STRATUMFS_BENCH_ADAPTER_H
 #define STRATUMFS_BENCH_ADAPTER_H

@@ -47,7 +47,7 @@ help:
 	@echo 'Benchmarks:   bench [BENCH_ARGS="-q"] (in-process); bench/compare.sh m2=05708c3 new=WORKTREE'
 	@echo 'Charts:       charts (needs matplotlib) or docker-charts'
 	@echo 'Docker:       docker-test, docker-check [PLATFORM=linux/amd64], docker-shell,'
-	@echo '              docker-interop (arm64/amd64 and Milestone 2 image interoperability)'
+	@echo '              docker-interop (arm64/amd64 and baseline image interoperability)'
 	@echo 'See docs/reliability.md#regression-workflow.'
 
 $(BUILD):
@@ -203,7 +203,7 @@ docker-check: docker-image
 	$(DOCKER_RUN) $(DOCKER_FUSE) $(DIMG) $(IN_COPY) check check-fuse
 docker-shell: docker-image
 	$(DOCKER_RUN) -it $(DOCKER_FUSE) $(DIMG) bash
-# Cross-architecture and Milestone 2 image interoperability (both images).
+# Cross-architecture and baseline (05708c3) image interoperability (both images).
 docker-interop:
 	$(MAKE) docker-image
 	$(MAKE) docker-image PLATFORM=linux/amd64

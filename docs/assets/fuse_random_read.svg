@@ -44,7 +44,7 @@ L 0 3.5
       </g>
      </g>
      <g id="text_1">
-      <text style="fill: #666666; font: 10px 'DejaVu Sans'; text-anchor: middle" x="123.895467" y="225.7625" transform="rotate(-0 123.895467 225.7625)">Milestone 2</text>
+      <text style="fill: #666666; font: 10px 'DejaVu Sans'; text-anchor: middle" x="123.895467" y="225.7625" transform="rotate(-0 123.895467 225.7625)">Baseline</text>
      </g>
     </g>
     <g id="xtick_2">
@@ -54,7 +54,7 @@ L 0 3.5
       </g>
      </g>
      <g id="text_2">
-      <text style="fill: #666666; font: 10px 'DejaVu Sans'" transform="translate(243.645156 225.7625)">Milestone 3,</text>
+      <text style="fill: #666666; font: 10px 'DejaVu Sans'" transform="translate(246.86 225.7625)">Optimized,</text>
       <text style="fill: #666666; font: 10px 'DejaVu Sans'" transform="translate(251.417812 236.960313)">no cache</text>
      </g>
     </g>
@@ -65,7 +65,7 @@ L 0 3.5
       </g>
      </g>
      <g id="text_3">
-      <text style="fill: #666666; font: 10px 'DejaVu Sans'" transform="translate(393.792502 225.7625)">Milestone 3,</text>
+      <text style="fill: #666666; font: 10px 'DejaVu Sans'" transform="translate(397.007346 225.7625)">Optimized,</text>
       <text style="fill: #666666; font: 10px 'DejaVu Sans'" transform="translate(390.708127 236.960313)">64 MiB cache</text>
      </g>
     </g>

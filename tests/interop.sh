@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-architecture and cross-version image interoperability (Docker).
 #
-#   tests/interop.sh [M2-COMMIT]        (default 05708c3, the Milestone 2 tree)
+#   tests/interop.sh [BASELINE-COMMIT]  (default 05708c3, the baseline tree)
 #
 # 1. For arm64 -> amd64 and amd64 -> arm64: architecture A creates and
 #    checks an image (tests/image_test.py), B checks it, extends it and
@@ -9,10 +9,10 @@
 #    prints digests of the stored and the re-encoded snapshot stream; the
 #    script requires both architectures to report identical digests for
 #    the same image state.
-# 2. The Milestone 2 encoder writes the golden format-1 vector on both
+# 2. The baseline encoder writes the golden format-1 vector on both
 #    architectures (tests/m2_encoder_check.c).
-# 3. A Milestone 2 binary creates an image on arm64; this tree checks and
-#    extends it on amd64; the Milestone 2 binary checks the result.
+# 3. A baseline binary creates an image on arm64; this tree checks and
+#    extends it on amd64; the baseline binary checks the result.
 #
 # The working tree is copied read-only into each container; images live in
 # build/interop. Needs the development images for both platforms
@@ -28,7 +28,7 @@ git -C "$(git rev-parse --show-toplevel)" archive "$M2" | tar -xf - -C "$OUT/m2"
 FUSE="--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined"
 
 # run PLATFORM COMMAND...: in a fresh container, with this tree built in
-# /tmp/w and the Milestone 2 tree built in /tmp/m2.
+# /tmp/w and the baseline tree built in /tmp/m2.
 run() {
     plat=$1; shift
     img=stratumfs-dev; [ "$plat" = linux/amd64 ] && img=stratumfs-dev-linux-amd64
@@ -74,5 +74,5 @@ i=/out/m2-arm64-to-m3-amd64.img
 step "$OUT/m2a" linux/arm64 "python3 \$T --binary \$M2B --image $i create && python3 \$T --binary \$M2B --image $i check created"
 step "$OUT/m2b" linux/amd64 "python3 \$T --binary \$B --image $i check created && python3 \$T --binary \$B --image $i modify && python3 \$T --binary \$B --image $i check modified"
 step "$OUT/m2c" linux/arm64 "python3 \$T --binary \$M2B --image $i check modified"
-echo "ok   Milestone 2 (arm64) -> this tree (amd64) -> Milestone 2 (arm64)"
+echo "ok   baseline (arm64) -> this tree (amd64) -> baseline (arm64)"
 echo "PASS: interoperability"

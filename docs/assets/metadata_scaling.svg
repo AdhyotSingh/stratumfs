@@ -457,7 +457,7 @@ L 85.058125 34.656719
      </g>
     </g>
     <g id="text_9">
-     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="93.058125" y="38.156719" transform="rotate(-0 93.058125 38.156719)">Milestone 2</text>
+     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="93.058125" y="38.156719" transform="rotate(-0 93.058125 38.156719)">Baseline</text>
     </g>
     <g id="line2d_46">
      <path d="M 65.058125 49.334844
@@ -469,7 +469,7 @@ L 85.058125 49.334844
      </g>
     </g>
     <g id="text_10">
-     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="93.058125" y="52.834844" transform="rotate(-0 93.058125 52.834844)">Milestone 3</text>
+     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="93.058125" y="52.834844" transform="rotate(-0 93.058125 52.834844)">Optimized</text>
     </g>
    </g>
   </g>
@@ -881,7 +881,7 @@ L 382.708125 34.656719
      </g>
     </g>
     <g id="text_19">
-     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="390.708125" y="38.156719" transform="rotate(-0 390.708125 38.156719)">Milestone 2</text>
+     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="390.708125" y="38.156719" transform="rotate(-0 390.708125 38.156719)">Baseline</text>
     </g>
     <g id="line2d_94">
      <path d="M 362.708125 49.334844
@@ -893,7 +893,7 @@ L 382.708125 49.334844
      </g>
     </g>
     <g id="text_20">
-     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="390.708125" y="52.834844" transform="rotate(-0 390.708125 52.834844)">Milestone 3</text>
+     <text style="font: 10px 'DejaVu Sans'; text-anchor: start" x="390.708125" y="52.834844" transform="rotate(-0 390.708125 52.834844)">Optimized</text>
     </g>
    </g>
   </g>

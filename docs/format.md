@@ -128,9 +128,9 @@ The stream must end exactly after the last record. After decoding, the
 namespace is validated as a whole (unique paths, every parent present and a
 directory; [design.md](design.md#recovery)).
 
-**Extent order.** Writers since Milestone 3 store each file's extents in
-strictly increasing chunk-index order (the in-memory invariant). Milestone 2
-stored them in insertion order. The decoder accepts any order: it checks
+**Extent order.** Writers since `d52e64e` store each file's extents in
+strictly increasing chunk-index order (the in-memory invariant). Earlier
+revisions stored them in insertion order. The decoder accepts any order: it checks
 order in O(E), sorts only if needed, then rejects duplicates, so both
 decode identically.
 
@@ -152,15 +152,16 @@ ffffffffffffff7f ffc99a3b00000000                       mtime
 
 ## Compatibility policy
 
-* **Milestone 2 images are format version 1.** Milestone 2 copied native
+* **Earlier compatible images are format version 1.** The single-file
+  implementation before explicit encoding (`05708c3`) copied native
   C integers: five `uint64_t` header fields, ten `uint64_t` node fields and
   two-`uint64_t` extents, all 8-byte members, so the structures had no
   padding. On both supported targets (arm64 and x86-64, little-endian) those
   bytes are exactly the explicit encoding above. Evidence:
-  * `tests/m2_encoder_check.c`: the Milestone 2 encoder, built from the
+  * `tests/m2_encoder_check.c`: the `05708c3` encoder, built from the
     published tree, writes the 211-byte golden vector byte for byte, on
     arm64 and on x86-64;
-  * `tests/image_test.py` and `tests/interop.sh`: a Milestone 2 binary and
+  * `tests/image_test.py` and `tests/interop.sh`: a `05708c3` binary and
     this tree create, read and extend each other's images.
 
   Old images are therefore read **and written** without conversion, and no

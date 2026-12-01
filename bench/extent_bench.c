@@ -4,12 +4,12 @@
  *
  * For E = 10 ... 100,000 extents at even chunk indices (holes between),
  * compares on identical arrays:
- *   linear   the Milestone 2 lookup loop (extent() in 05708c3), copied here
+ *   linear   the baseline lookup loop (extent() in 05708c3), copied here
  *   binary   extent_find() of src/extent.c
  * with uniformly random chunk indices over [0, 2E), so half the lookups hit
  * a hole. Also times building the map through extent_set() in increasing
  * (append), random and decreasing (front-insert) order, and the
- * Milestone 2 insert (linear search, then append unsorted).
+ * baseline insert (linear search, then append unsorted).
  *
  * Usage: extent_bench [out.json]
  */
@@ -38,7 +38,7 @@ static int cmp(const void *a, const void *b)
 }
 static double median(double *v) { qsort(v, REPS, sizeof *v, cmp); return v[REPS / 2]; }
 
-/* Milestone 2: src/stratumfs.c extent(), with a comparison counter. */
+/* Baseline (05708c3): src/stratumfs.c extent(), with a comparison counter. */
 static uint64_t linear_probes;
 static Extent *linear_find(const Node *n, uint64_t index)
 {
@@ -48,7 +48,7 @@ static Extent *linear_find(const Node *n, uint64_t index)
     }
     return NULL;
 }
-/* Milestone 2 store_chunk(): find, else append (unsorted). */
+/* Baseline store_chunk(): find, else append (unsorted). */
 static int linear_set(Node *n, uint64_t index, uint64_t address)
 {
     Extent *e = linear_find(n, index);
@@ -94,7 +94,7 @@ int main(int argc, char **argv)
             bp = extent_probes() - p0;
             /* Hit/miss agreement on this sample. */
             for (uint64_t i = 0; i < 1000; i++) CHECK((linear_find(&n, keys[i]) != NULL) == (extent_find(&n, keys[i]) != NULL));
-            /* Building the map: E inserts in three orders, and the M2 way. */
+            /* Building the map: E inserts in three orders, and the baseline way. */
             for (int order = 0; order < 4; order++) {
                 Node m = {0};
                 uint64_t *idx = malloc(E * sizeof *idx);

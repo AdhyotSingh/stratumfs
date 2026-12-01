@@ -11,7 +11,7 @@
 # container of the development image (make docker-image), one after another.
 # Results: build/bench/results/NAME_<arch>.json and NAME_<arch>.txt.
 #
-# Example (the Milestone 3 comparison):
+# Example (baseline against the working tree):
 #   bench/compare.sh m2=05708c3 final=WORKTREE
 set -eu
 cd "$(dirname "$0")/.."

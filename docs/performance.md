@@ -1,7 +1,9 @@
 # Performance methodology and results
 
 This document describes how StratumFS performance is measured and compares
-revisions against the published Milestone 2 baseline (commit `05708c3`).
+revisions against the pre-optimization baseline (commit `05708c3`).
+[Compared revisions](#compared-revisions) maps each label to its commit and
+to its identifier in the raw results.
 Recovery-cost diagnostics are in
 [reliability.md](reliability.md#recovery-complexity).
 
@@ -16,8 +18,8 @@ one revision's own FUSE operation table (`create`, `read`, `write`,
 `truncate`, ...) directly, through a thin per-revision adapter
 (`bench/adapter.h`):
 
-* `bench/adapter_m2.c` for the single-file Milestone 2 implementation;
-* `bench/adapter_m3.c` for the modular Milestone 3 implementation.
+* `bench/adapter_m2.c` for the single-file baseline implementation;
+* `bench/adapter_m3.c` for the modular implementation (every later revision).
 
 The workload code is identical for every revision. There is no kernel, no
 FUSE transport and no kernel page cache in front of the file system, so the
@@ -49,7 +51,7 @@ Every byte that a workload reads is checked against an in-memory model.
 | read amplification | device bytes read / logical bytes read |
 | bytes appended | growth of the image file during the run (frames include device framing) |
 | write amplification | bytes appended / logical bytes written |
-| extent probes | extent-key comparisons in chunk lookups: counted by the revision's own code where it is instrumented, or, for Milestone 2, computed outside the timed region from its in-memory array for its linear scan (`extent_probes_source`: `modeled`) |
+| extent probes | extent-key comparisons in chunk lookups: counted by the revision's own code where it is instrumented, or, for the baseline, computed outside the timed region from its in-memory array for its linear scan (`extent_probes_source`: `modeled`) |
 
 ## Workloads
 
@@ -73,7 +75,7 @@ deterministic pattern. Requests are 128 KiB (FUSE's default `max_read` /
 | `rmw_overwrite_hot` | 200 × 4 KiB overwrites within 16 chunks (each reads the old chunk) |
 | `create`, `rename`, `truncate`, `utimens`, `unlink`, `mkdir`, `rmdir` | 1,000 operations each in one directory |
 | `mount_files` / `mount_extents` | 7 mounts of an image holding 100 … 50,000 empty files, or one file of 1,000 / 100,000 extents |
-| `scale_create` / `scale_utimens` | 200 creates, or 200 `utimens` calls, after a fixture of 100, 1,000 or 10,000 empty files (added in Milestone 4; `-w scale`) |
+| `scale_create` / `scale_utimens` | 200 creates, or 200 `utimens` calls, after a fixture of 100, 1,000 or 10,000 empty files (`-w scale`) |
 
 The fragmented, working-set and mount images are built by **fixtures**
 (`ba_fixture_sparse`, `ba_fixture_files`), which publish a large state with
@@ -96,21 +98,37 @@ on fixtures measure access to the state, not its construction.
 
 Emulated amd64 timings are not reported: QEMU emulation dominates them.
 
-## Milestone 2 baseline
+## Compared revisions
+
+File names, raw results and reproduction commands keep their original short
+identifiers, so every result stays reproducible:
+
+| Label | Commit | Raw identifier | What it is |
+|---|---|---|---|
+| Baseline | `05708c3` | `m2` | Pre-optimization, single-file implementation: linear extent lookup, native-structure encoding |
+| Modular | `1dfb332` | `m31` | Baseline split into modules |
+| Portable encoding | `bf01595` | `m32` | Adds explicit little-endian encoding |
+| Sorted extents | `d52e64e` | `m33` | Adds sorted extents, binary search and the O(E) order check at mount |
+| Optimized | `7692891` | `m34`; `m3` and `m3-cache64` in the FUSE results | Adds the optional DATA cache (off unless stated) |
+| Optimized, metadata-scaling run | `172749f` | `m3` in `scale_aarch64.json` | The tree measured by the `scale` workload |
+
+Each row from Modular to Optimized includes the changes above it.
+
+## Pre-optimization baseline
 
 Raw results: `bench/results/m2_baseline_aarch64.json` (5 repetitions,
-measured before any Milestone 3 change). The comparison below re-measures
-Milestone 2 in the same session as every later revision.
+measured before any later change). The comparison below re-measures
+the baseline in the same session as every later revision.
 
 ## Extent indexing
 
 Each file maps chunk indices to DATA blocks: one `Extent` per allocated
-65,496-byte chunk, holes have none. Since Milestone 3 the array is kept
+65,496-byte chunk, holes have none. Since `d52e64e` the array is kept
 **sorted by strictly increasing chunk index** (so it has no duplicates) by
 every operation, and all of them share one lower-bound binary search
 (`src/extent.c`).
 
-| Operation | Milestone 2 | Milestone 3 |
+| Operation | Baseline (linear, unsorted) | Optimized (sorted, binary search) |
 |---|---|---|
 | Lookup (`extent_find`) | O(E) comparisons, linear scan | **O(log E)** comparisons |
 | Insert into a hole (`extent_set`) | O(E) scan, then append (unsorted) | O(log E) search + **O(E − i) element move** + realloc |
@@ -118,11 +136,11 @@ every operation, and all of them share one lower-bound binary search
 | Replace a mapping | O(E) scan | O(log E), no move |
 | Truncate: index work (`extent_truncate`) | O(E) filter | O(log E) to locate the cutoff; dropping the tail is O(1) (the count shrinks, memory is kept) |
 | Snapshot encoding / decoding | O(E) | O(E) |
-| Validation at mount | O(E log E) sort + O(E) checks | O(E) order check (+ O(E log E) sort only for unsorted Milestone 2 snapshots) + O(E) checks |
+| Validation at mount | O(E log E) sort + O(E) checks | O(E) order check (+ O(E log E) sort only for unsorted snapshots from earlier revisions) + O(E) checks |
 | Memory | 16 bytes per extent | 16 bytes per extent (unchanged) |
 
 These rows are the **extent-index work only**. A complete mutation, including a
-truncate, also pays, unchanged since Milestone 2:
+truncate, also pays, unchanged from the baseline:
 
 | Cost of every mutating request | Size |
 |---|---|
@@ -140,9 +158,9 @@ elements.
 `bench/extent_bench.c`; raw: `bench/results/extent_lookup_aarch64.json`).
 Not end-to-end: it times lookups on in-memory arrays. E extents at even
 indices, uniformly random keys over [0, 2E) (half are holes), the
-Milestone 2 loop copied verbatim; median of 5 runs, arm64, warm caches:
+baseline loop copied verbatim; median of 5 runs, arm64, warm caches:
 
-| E | linear (M2) ns / lookup | comparisons | binary ns / lookup | comparisons | speed-up |
+| E | linear (baseline) ns / lookup | comparisons | binary ns / lookup | comparisons | speed-up |
 |---|---|---|---|---|---|
 | 10 | 9.3 | 7.8 | 27.3 | 4.5 | **0.3× (slower)** |
 | 100 | 44.8 | 75.2 | 49.5 | 7.7 | 0.9× |
@@ -152,7 +170,7 @@ Milestone 2 loop copied verbatim; median of 5 runs, arm64, warm caches:
 
 Building a map of E extents (ns per insert):
 
-| E | sorted, appending | sorted, random order | sorted, front inserts | M2, random order |
+| E | sorted, appending | sorted, random order | sorted, front inserts | baseline, random order |
 |---|---|---|---|---|
 | 1,000 | 27.2 | 167.8 | 191.2 | 271.1 |
 | 10,000 | 29.1 | 986.4 | 1,862.2 | 2,340.1 |
@@ -233,7 +251,7 @@ admission is detected exactly as without the cache, every time.
 | `entries`, `bytes`, `peak_bytes` | current and peak cached payload |
 | `overhead_bytes` | entry headers and hash table |
 
-## Milestone 3 comparison
+## Baseline and optimized comparison
 
 All revisions were measured in **one session**, one after another, with the
 same harness, compiler and flags (`bench/compare.sh -a "-r 5 -c 0,16,64"
@@ -242,8 +260,8 @@ warm host page cache, no `--sync`, 5 repetitions; cells are the median of
 the per-repetition values with the min–max range. Raw runs:
 `bench/results/m3_comparison_aarch64.json` (`bench/summarize.py
 bench/results/m3_comparison_aarch64.json:m2 ...:m34 --metric p50` prints
-any metric). Columns: M2 = 05708c3; M3.1 modular; M3.2 portable
-serialization; M3.3 sorted extents; M3.4 = final, cache disabled.
+any metric). The columns are the [compared revisions](#compared-revisions);
+the optimized revision runs with its cache disabled.
 
 These are **in-process filesystem-level** measurements (no kernel, no FUSE
 transport). End-to-end FUSE results follow separately. Differences of 1–2 %
@@ -253,7 +271,7 @@ are within run-to-run variation (compare the ranges).
 
 Throughput, MiB/s:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | seq_write 1 MiB | 131 [129–132] | 131 [129–132] | 129 [79.8–132] | 129 [125–130] | 131 [124–132] | 0.01 (+0.0%) |
 | seq_write 16 MiB | 124 [117–126] | 125 [123–126] | 123 [118–125] | 123 [120–124] | 122 [119–125] | -1.50 (-1.2%) |
@@ -265,7 +283,7 @@ Throughput, MiB/s:
 
 Median latency, µs:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | seq_write 16 MiB | 1,008 [994–1,038] | 1000 [990–1,006] | 1,012 [1,003–1,056] | 1,012 [1,010–1,027] | 1,016 [1,004–1,033] | 8.71 (+0.9%) |
 | seq_read 16 MiB | 720 [711–722] | 710 [709–715] | 715 [711–726] | 718 [715–724] | 717 [715–822] | -2.75 (-0.4%) |
@@ -275,7 +293,7 @@ Median latency, µs:
 
 p99 latency, µs:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | rand_read_aligned 16 MiB | 480 [480–483] | 481 [476–492] | 478 [477–491] | 493 [475–514] | 483 [475–494] | 2.58 (+0.5%) |
 | rand_overwrite 16 MiB | 1,037 [1,017–1,702] | 1,007 [985–1,024] | 1,048 [1,026–1,154] | 1,026 [1,019–1,113] | 1,030 [1,020–1,932] | -6.67 (-0.6%) |
@@ -289,7 +307,7 @@ whole-chunk rewrites and full-snapshot commits.
 
 Median latency, µs:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | frag_random_read E=10 | 231 [231–231] | 230 [230–230] | 230 [230–230] | 230 [230–230] | 230 [230–230] | -1.50 (-0.6%) |
 | frag_random_read E=1,000 | 231 [231–231] | 230 [230–230] | 230 [230–230] | 230 [230–230] | 230 [230–230] | -1.54 (-0.7%) |
@@ -310,7 +328,7 @@ Median latency, µs:
 
 p99 latency, µs:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | frag_random_read E=10 | 248 [244–280] | 247 [240–249] | 249 [244–317] | 278 [245–327] | 251 [244–313] | 3.04 (+1.2%) |
 | frag_random_read E=1,000 | 244 [241–249] | 248 [245–277] | 252 [244–256] | 271 [247–291] | 245 [244–253] | 0.92 (+0.4%) |
@@ -329,11 +347,11 @@ p99 latency, µs:
 | frag_write_replace E=10,000 | 1,004 [962–1,297] | 929 [888–1,155] | 1,044 [960–1,256] | 1,133 [986–1,465] | 1,074 [951–1,296] | 69.5 (+6.9%) |
 | frag_write_replace E=100,000 | 7,018 [6,668–8,793] | 6,742 [6,552–7,272] | 7,491 [7,451–8,189] | 7,801 [7,505–9,391] | 8,043 [7,486–15,246] | 1,025 (+14.6%) |
 
-Extent-key comparisons per run (2,000 reads; 50 or 20 writes). Milestone 2
+Extent-key comparisons per run (2,000 reads; 50 or 20 writes). Baseline
 read counts are computed from its array layout for its linear loop
 (`extent_probes_source`: `modeled`); its writes were not modeled:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | frag_random_read E=10 | 16,488 [16,488–16,488] | 16,488 [16,488–16,488] | 16,488 [16,488–16,488] | 9,595 [9,595–9,595] | 9,595 [9,595–9,595] | -6,893 (-41.8%) |
 | frag_random_read E=1,000 | 1,604,948 [1,604,948–1,604,948] | 1,604,948 [1,604,948–1,604,948] | 1,604,948 [1,604,948–1,604,948] | 23,369 [23,369–23,369] | 23,369 [23,369–23,369] | -1,581,579 (-98.5%) |
@@ -356,7 +374,7 @@ read counts are computed from its array layout for its linear loop
 
 Median latency per operation (1,000 operations in one directory), µs:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | create | 215 [205–217] | 208 [204–211] | 208 [200–210] | 214 [204–233] | 204 [203–227] | -10.9 (-5.1%) |
 | rename | 454 [450–458] | 439 [435–445] | 443 [433–460] | 449 [442–458] | 437 [435–446] | -17.6 (-3.9%) |
@@ -368,7 +386,7 @@ Median latency per operation (1,000 operations in one directory), µs:
 
 Mount latency (in-process: open, recover, validate), µs:
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | 100 files | 58.7 [58.3–69.2] | 56.3 [55.1–58.1] | 60.0 [56.8–65.1] | 61.8 [57.2–66.0] | 61.2 [56.2–65.5] | 2.54 (+4.3%) |
 | 1,000 files | 482 [477–499] | 485 [472–489] | 482 [474–490] | 485 [476–496] | 474 [474–484] | -8.25 (-1.7%) |
@@ -379,7 +397,7 @@ Mount latency (in-process: open, recover, validate), µs:
 
 ### Write amplification
 
-| workload | M2 | M3.1 modular | M3.2 portable | M3.3 sorted | M3.4 final, no cache | final vs M2 |
+| workload | Baseline | Modular | Portable encoding | Sorted extents | Optimized, no cache | optimized vs baseline |
 |---|---|---|---|---|---|---|
 | seq_write 1 MiB | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 1.50 [1.50–1.50] | 0.00 (+0.0%) |
 | seq_write 16 MiB | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 1.52 [1.52–1.52] | 0.00 (+0.0%) |
@@ -393,14 +411,14 @@ Mount latency (in-process: open, recover, validate), µs:
 zero; they are reported as bytes appended per operation
 (`bench/results/scale_aarch64.json`, 200 operations, median of 5 runs):
 
-| Live files | create p50, M2 | create p50, M3 | bytes appended per create (both) | `utimens` p50, M3 | bytes per `utimens` (both) |
+| Live files | create p50, baseline | create p50, optimized (`172749f`) | bytes appended per create (both) | `utimens` p50, optimized (`172749f`) | bytes per `utimens` (both) |
 |---|---|---|---|---|---|
 | 100 | 88.5 µs | 86.0 µs | 18,306 | 122.4 µs | 27,264 |
 | 1,000 | 457.6 µs | 450.8 µs | 99,386 | 479.5 µs | 108,344 |
 | 10,000 | 4,184.7 µs | 4,094.2 µs | 910,351 | 4,031.5 µs | 919,384 |
 
 Both grow roughly in proportion to the namespace: each operation
-re-serializes the whole snapshot. The bytes are identical in M2 and M3. The
+re-serializes the whole snapshot. The bytes are identical in both revisions. The
 2–3 % differences in create latency are not evidence of an improvement: no
 change targeted this path, and differences of this size occur between
 revisions and sessions.
@@ -425,7 +443,7 @@ Amplification counts **image bytes appended through the device interface**
 (including strand framing) per logical byte written. Host `pwrite` calls and
 physical storage activity are not measured.
 
-Write amplification is identical in every revision: Milestone 3 changed no
+Write amplification is identical in every revision: the optimizations changed no
 on-disk structure. A 4 KiB overwrite rewrites a 64 KiB chunk plus the full
 snapshot (×18); 1,000 creates starting from an empty directory append 45 KB
 each on average, and creates that start from 1,000 live files append 99 KB
@@ -493,14 +511,15 @@ readahead disabled) before every read, so each read reaches the daemon.
 
 | Configuration | mode | seq write MiB/s | seq read MiB/s | random 4 KiB read p50 µs | hot 4 KiB read p50 µs | create µs/op |
 |---|---|---|---|---|---|---|
-| M2 | kernel-cache | 109.6 | 152.1 | 315.2 | 36.8 | 168.7 |
-| M3 final, no cache | kernel-cache | 110.9 | 154.0 | 313.4 | 36.9 | 168.8 |
-| M3 final, 64 MiB cache | kernel-cache | 107.3 | 182.2 | 80.2 | 37.0 | 184.9 |
-| M2 | dropped-cache | 110.7 | 145.3 | 318.7 | 313.6 | 170.3 |
-| M3 final, no cache | dropped-cache | 111.0 | 147.3 | 315.4 | 311.4 | 169.1 |
-| M3 final, 64 MiB cache | dropped-cache | 108.2 | 184.7 | 79.1 | 76.8 | 168.6 |
+| Baseline | kernel-cache | 109.6 | 152.1 | 315.2 | 36.8 | 168.7 |
+| Optimized, no cache | kernel-cache | 110.9 | 154.0 | 313.4 | 36.9 | 168.8 |
+| Optimized, 64 MiB cache | kernel-cache | 107.3 | 182.2 | 80.2 | 37.0 | 184.9 |
+| Baseline | dropped-cache | 110.7 | 145.3 | 318.7 | 313.6 | 170.3 |
+| Optimized, no cache | dropped-cache | 111.0 | 147.3 | 315.4 | 311.4 | 169.1 |
+| Optimized, 64 MiB cache | dropped-cache | 108.2 | 184.7 | 79.1 | 76.8 | 168.6 |
 
-Through the kernel, Milestone 3 without a cache performs like Milestone 2.
+Through the kernel, the optimized build without a cache performs like the
+baseline.
 With the cache, random reads within a 16 MiB file fall from ≈ 315 µs to
 ≈ 80 µs, and repeated reads that the kernel would otherwise reissue to the
 daemon from ≈ 312 µs to ≈ 77 µs; where the kernel page cache already serves
@@ -510,7 +529,7 @@ chunk copy.
 
 ### Recovery
 
-`bench/recovery_diag.c` re-run on Milestone 2 and on the final tree
+`bench/recovery_diag.c` re-run on the baseline and on the final tree
 (`bench/results/recovery_diag_m2_rerun_aarch64.json`,
 `recovery_diag_m3_aarch64.json`): device read counts, bytes, candidates and
 META pages are identical in every row, and discovery times agree within
@@ -521,29 +540,31 @@ is still proportional to live metadata. Mount time is not constant.
 **Where the mount improvement comes from.** Mounting performs no extent
 lookups, so binary search plays no part in it. The `mount_extents` fixture
 inserts extents in increasing order, so its image is already sorted in every
-revision. Milestone 2 – M3.2 sort every extent array at validation
-regardless (`qsort`, O(E log E)); M3.3 first checks the order in O(E) and
+revision. The baseline, modular and portable-encoding revisions sort every
+extent array at validation regardless (`qsort`, O(E log E)); the
+sorted-extents revision first checks the order in O(E) and
 skips the sort (`snapshot_validate`). That check alone is the 11.98 → 6.05 ms
-step between M3.2 and M3.3 at 100,000 extents. The image format and the
+step between portable encoding and sorted extents at 100,000 extents. The image format and the
 decoding did not change in that step. The diagnostic's own extent rows store
 extents in reverse order on purpose and still take the O(E log E) path, so
 they show no improvement. Absolute mount times also vary between sessions:
-the same Milestone 2 configuration measured 10.67 ms in the M3.0 session and
-12.00 ms here, and M3.2's five repetitions span 10.2–13.0 ms.
+the same baseline configuration measured 10.67 ms in the earlier baseline
+session (`m2_baseline_aarch64.json`) and 12.00 ms here, and the five
+portable-encoding repetitions span 10.2–13.0 ms.
 
 ### Conclusions
 
-* **Modularization** (M3.1) added no measurable overhead: every workload is
-  within run-to-run variation of Milestone 2.
-* **Portable serialization** (M3.2): with byte-wise helpers that compile to
+* **Modularization** (`1dfb332`) added no measurable overhead: every workload is
+  within run-to-run variation of the baseline.
+* **Portable serialization** (`bf01595`): with byte-wise helpers that compile to
   single loads and stores, metadata operations and mounts cost the same as
   native struct copies. Snapshots dominated by extents cost more to encode
   field by field: whole-chunk writes to 10,000- and 100,000-extent files are
-  **3–7 % slower** in the final revision than in Milestone 2 (median; p99 up
-  to +15 %). Isolated to the encoding change (M3.2 against M3.1), the same
+  **3–7 % slower** in the optimized revision than in the baseline (median; p99 up
+  to +15 %). Isolated to the encoding change (`bf01595` against `1dfb332`), the same
   writes are 3–8 % slower. A first version with
   loop-based helpers was 8–20 % slower and was replaced before committing.
-* **Binary search** (M3.3) cut extent comparisons by 98.5–99.98 % for files
+* **Binary search** (`d52e64e`) cut extent comparisons by 98.5–99.98 % for files
   of 1,000+ extents (−42 % even at 10), and removed the lookup cost from
   reads of large fragmented files (−24 % median and −9 % p99 for
   boundary reads at 100,000 extents), but most reads are dominated by the
@@ -554,7 +575,7 @@ the same Milestone 2 configuration measured 10.67 ms in the M3.0 session and
   with 100,000 sorted extents is about 50 % faster in this session, because
   validation now checks the order instead of always sorting (not because of
   binary search).
-* **DATA caching** (M3.4) helps repeated reads of working sets that fit in
+* **DATA caching** (`7692891`) helps repeated reads of working sets that fit in
   it (≈ 84× for one in-process 4 KiB random-read workload, ≈ 4× for random
   reads through FUSE; neither describes file system operations in general), reduces device read calls in
   proportion to its hit ratio, and does nothing for sequential scans larger
@@ -566,7 +587,7 @@ the same Milestone 2 configuration measured 10.67 ms in the M3.0 session and
   (in process, write amplification of ×18–21 for 4 KiB overwrites and ×25.5
   for whole-chunk writes to a 100,000-extent file; 99 KB appended per create
   starting from 1,000 live files, 910 KB from 10,000). Addressing it needs a metadata redesign, which is
-  outside Milestone 3.
+  outside the scope of these optimizations.
 
 ### Headline figures and how to reproduce them
 
@@ -586,7 +607,7 @@ m3-cache64=PATH:--cache-mib,64 --reps 5` inside the development container.
 | Mount, 100,000 extents | 05708c3 vs 7692891 | `mount_extents`, 7 mounts per repetition | 12.00 [11.62–12.03] → 5.98 [5.96–6.03] ms; from the O(E) order check, see above |
 | Extent comparisons | 05708c3 (modeled) vs 7692891 (counted) | `frag_random_read` / `frag_boundary_read`, E = 1,000 … 100,000 | −98.54 % (E = 1,000) to −99.98 % (E = 100,000) |
 | Boundary-straddling reads | 05708c3 vs 7692891 | `frag_boundary_read`, 8 KiB across a chunk boundary, E = 100,000 | p50 308.3 [304.2–309.3] → 235.7 [232.6–244.1] µs (−23.6 %) |
-| Portable-encoding cost | 05708c3 vs 7692891 (and 1dfb332 vs bf01595) | `frag_write_into_hole` / `frag_write_replace`, whole-chunk writes, E = 10,000 and 100,000 | +3.2 % to +7.4 % (M3.2 vs M3.1: +2.9 % to +7.9 %) |
+| Portable-encoding cost | 05708c3 vs 7692891 (and 1dfb332 vs bf01595) | `frag_write_into_hole` / `frag_write_replace`, whole-chunk writes, E = 10,000 and 100,000 | +3.2 % to +7.4 % (`bf01595` vs `1dfb332`: +2.9 % to +7.9 %) |
 | Cache cost on a working set too large | 7692891, cache off vs 16 MiB | `ws_random_read`, 64 MiB working set | p50 237.83 [237.54–243.25] → 241.83 [240.04–242.62] µs (+1.7 %); p99 481 → 493 µs |
 
 StratumFS mounts with `kernel_cache` off, zero attribute and entry timeouts
